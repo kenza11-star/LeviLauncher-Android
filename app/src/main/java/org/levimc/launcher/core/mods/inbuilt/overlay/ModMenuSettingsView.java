@@ -5,6 +5,9 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.text.InputType;
+import org.levimc.launcher.core.minecraft.MinecraftActivity;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -23,17 +26,19 @@ final class ModMenuSettingsView {
     private final ModMenuPreferences prefs;
     private final Runnable changed;
     private final Runnable preview;
+    private final MinecraftActivity game;
     private final java.util.function.Consumer<String> live;
     private final List<LinearLayout> pages = new ArrayList<>();
     private final List<TextView> tabs = new ArrayList<>();
     private LinearLayout page;
 
-    ModMenuSettingsView(Context context, LinearLayout host, Runnable changed, java.util.function.Consumer<String> live, Runnable preview) {
+    ModMenuSettingsView(Context context, LinearLayout host, Runnable changed, java.util.function.Consumer<String> live, Runnable preview, MinecraftActivity game) {
         this.context = context;
         theme = new ModMenuTheme(context);
         prefs = new ModMenuPreferences(context);
         this.changed = changed;
         this.preview = preview;
+        this.game = game;
         this.live = live;
         HorizontalScrollView scroll = new HorizontalScrollView(context);
         scroll.setHorizontalScrollBarEnabled(false);
@@ -43,9 +48,9 @@ final class ModMenuSettingsView {
         scroll.addView(strip);
         host.addView(scroll, new LinearLayout.LayoutParams(-1, theme.dp(40)));
         int[] titles = {R.string.mm_appearance, R.string.mm_layout, R.string.mm_floating_button, R.string.mm_notifications, R.string.mm_controls};
-        for (int i = 0; i < titles.length; i++) {
+        for (int i = 0; i < titles.length + (game == null ? 0 : 1); i++) {
             final int index = i;
-            TextView tab = theme.label(context.getString(titles[i]), 11, false);
+            TextView tab = theme.label(i == titles.length ? "MCP" : context.getString(titles[i]), 11, false);
             tab.setGravity(Gravity.CENTER);
             tab.setPadding(theme.dp(10), 0, theme.dp(10), 0);
             LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(-2, theme.dp(36));
@@ -62,7 +67,8 @@ final class ModMenuSettingsView {
             pages.add(content);
         }
         appearance(); layout(); floatingButton(); notifications(); controls();
-        int selected = prefs.number("settings_page", 0, 0, 4);
+        if (game != null) mcp();
+        int selected = prefs.number("settings_page", 0, 0, pages.size() - 1);
         select(selected);
         strip.post(() -> scroll.scrollTo(Math.max(0, tabs.get(selected).getLeft() - theme.dp(8)), 0));
     }
@@ -217,6 +223,121 @@ final class ModMenuSettingsView {
             manager.setModMenuOpacity(100); manager.setModMenuButtonOpacity(100);
             changed.run();
         });
+    }
+
+    private String tr(String id, String en) {
+        return "id".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage()) ? id : en;
+    }
+
+    private void mcp() {
+        page = pages.get(5);
+        TextView title = theme.label("AvelisMC", 14, true);
+        page.addView(title);
+        TextView status = theme.label(game.avelisConnectionStatus(), 11, false);
+        status.setPadding(0, theme.dp(4), 0, theme.dp(10));
+        page.addView(status);
+        Runnable refresh = new Runnable() {
+            @Override public void run() {
+                if (!status.isAttachedToWindow()) return;
+                status.setText(game.avelisConnectionStatus());
+                status.postDelayed(this, 1000);
+            }
+        };
+        status.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { status.removeCallbacks(refresh); status.post(refresh); }
+            @Override public void onViewDetachedFromWindow(View v) { status.removeCallbacks(refresh); }
+        });
+        EditText endpoint = mcpField("MCP URL", false);
+        endpoint.setText(game.avelisGatewayUrl());
+        EditText token = mcpField(tr("Token perangkat", "Device token"), true);
+        token.setHint(game.avelisHasDeviceToken() ? tr("Tersimpan · kosongkan untuk menggunakan ulang", "Saved · leave blank to reuse") : tr("Token pairing perangkat", "Device pairing token"));
+        TextView note = theme.label(tr("URL dan token disimpan terenkripsi. Koneksi dipulihkan saat Minecraft dibuka kembali. Izin kontrol tidak disimpan.",
+            "URL and token are encrypted. Connection resumes when Minecraft opens again. Control consent is not stored."), 10, false);
+        note.setPadding(0, theme.dp(4), 0, theme.dp(8));
+        page.addView(note);
+        CompoundButton control = mcpToggle(tr("Izinkan kontrol di dunia pribadi", "Allow control in my private world"));
+        CompoundButton vision = mcpToggle(tr("Izinkan observasi gameplay", "Allow gameplay observation"));
+        CompoundButton world = mcpToggle(tr("Bagikan telemetri dunia", "Share world telemetry"));
+        CompoundButton gui = mcpToggle(tr("Izinkan interaksi inventaris dan crafting", "Allow inventory and crafting interaction"));
+        TextView feedback = theme.label("", 10, false);
+        page.addView(feedback);
+        LinearLayout actions = new LinearLayout(context);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        page.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        TextView connect = mcpButton(actions, tr("Simpan & hubungkan", "Save & connect"));
+        TextView disconnect = mcpButton(actions, tr("Putuskan", "Disconnect"));
+        TextView forget = mcpButton(actions, tr("Lupakan token", "Forget token"));
+        connect.setOnClickListener(v -> {
+            String error = game.connectAvelis(endpoint.getText().toString(), token.getText().toString(),
+                control.isChecked(), vision.isChecked(), world.isChecked(), gui.isChecked());
+            if (error == null) {
+                endpoint.setText(game.avelisGatewayUrl());
+                token.setText("");
+                token.setHint(tr("Token tersimpan", "Token saved"));
+                feedback.setText(tr("Pengaturan tersimpan. Memeriksa koneksi…", "Settings saved. Checking connection…"));
+                control.setChecked(false); vision.setChecked(false); world.setChecked(false); gui.setChecked(false);
+            } else feedback.setText(error);
+            status.setText(game.avelisConnectionStatus());
+        });
+        disconnect.setOnClickListener(v -> {
+            String error = game.disconnectAvelis();
+            control.setChecked(false); vision.setChecked(false); world.setChecked(false); gui.setChecked(false);
+            feedback.setText(error == null ? tr("Terputus. Pengaturan tetap tersimpan.", "Disconnected. Settings retained.") : error);
+            status.setText(game.avelisConnectionStatus());
+        });
+        forget.setOnClickListener(v -> {
+            game.forgetAvelis();
+            token.setText("");
+            token.setHint(tr("Token pairing perangkat", "Device pairing token"));
+            endpoint.setText(game.avelisGatewayUrl());
+            control.setChecked(false); vision.setChecked(false); world.setChecked(false); gui.setChecked(false);
+            feedback.setText(tr("Konfigurasi dihapus.", "Configuration removed."));
+            status.setText(game.avelisConnectionStatus());
+        });
+    }
+
+    private EditText mcpField(String label, boolean password) {
+        page.addView(theme.label(label, 11, true));
+        EditText field = new EditText(context);
+        field.setSingleLine(true);
+        field.setTextSize(12);
+        field.setTextColor(theme.text);
+        field.setHintTextColor(theme.secondary);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_VARIATION_URI));
+        field.setSaveEnabled(false);
+        field.setBackground(theme.shape(theme.raised, theme.corner, true));
+        field.setPadding(theme.dp(10), theme.dp(8), theme.dp(10), theme.dp(8));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, theme.dp(4), 0, theme.dp(10));
+        page.addView(field, params);
+        return field;
+    }
+
+    private CompoundButton mcpToggle(String label) {
+        LinearLayout line = new LinearLayout(context);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(theme.dp(8), 0, theme.dp(8), 0);
+        line.setBackground(theme.shape(theme.raised, theme.corner, true));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(0, theme.dp(3), 0, theme.dp(3));
+        page.addView(line, p);
+        line.addView(theme.label(label, 11, false), new LinearLayout.LayoutParams(0, -2, 1));
+        ModMenuToggle toggle = new ModMenuToggle(context);
+        theme.toggle(toggle);
+        toggle.setContentDescription(label);
+        line.addView(toggle, new LinearLayout.LayoutParams(theme.dp(44), theme.dp(38)));
+        line.setOnClickListener(v -> toggle.setChecked(!toggle.isChecked()));
+        return toggle;
+    }
+
+    private TextView mcpButton(LinearLayout host, String label) {
+        TextView button = theme.label(label, 11, false);
+        theme.button(button, false);
+        button.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        p.setMarginEnd(theme.dp(5));
+        host.addView(button, p);
+        return button;
     }
 
     private LinearLayout row(int title, int description) {

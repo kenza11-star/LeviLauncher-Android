@@ -306,7 +306,9 @@ public class ModMenuOverlay {
         theme = new ModMenuTheme(menuContext);
         appliedTextScale = preferences.textScale();
         new ModMenuSettingsView(menuContext, overlayView.findViewById(R.id.menu_settings_content),
-                this::rebuildAppearance, this::applyLiveAppearance, () -> notificationManager.preview());
+                this::rebuildAppearance, this::applyLiveAppearance, () -> notificationManager.preview(),
+                activity instanceof org.levimc.launcher.core.minecraft.MinecraftActivity
+                    ? (org.levimc.launcher.core.minecraft.MinecraftActivity) activity : null);
         menuContainer = overlayView.findViewById(R.id.mod_menu_container);
         modMenuSidebar = overlayView.findViewById(R.id.mod_menu_sidebar);
         modMenuLogo = overlayView.findViewById(R.id.mod_menu_logo);

@@ -293,7 +293,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
             startInbuiltModServices()
         }
         overlayManager?.setActivityActive(true)
-        avelisBridge.attach()
+        avelisBridge.restore()
         PojavControls.setActivityActive(hasWindowFocus())
     }
 
@@ -466,6 +466,18 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     internal fun avelisHotbarCounts(): IntArray? = overlayManager?.getAvelisHotbarCounts()
+
+    fun isAvelisMenuOpen(): Boolean = overlayManager?.isModMenuShowing() == true
+    fun avelisGatewayUrl(): String = avelisBridge.gatewayUrl()
+    fun avelisHasDeviceToken(): Boolean = avelisBridge.hasToken()
+    fun avelisConnectionStatus(): String = avelisBridge.connectionStatus()
+    fun connectAvelis(url: String, token: String, control: Boolean, vision: Boolean, world: Boolean, gui: Boolean): String? {
+        val error = avelisBridge.connect(url, token, control, vision, world, gui)
+        if (error == null && (control || vision)) requestCloseModMenu()
+        return error
+    }
+    fun disconnectAvelis(): String? = avelisBridge.disconnect()
+    fun forgetAvelis() = avelisBridge.forget()
 
     override fun pojavSendKey(bedrockKeyCode: Int, down: Boolean) {
         PojavControlsMod.nativeSendKey(bedrockKeyCode, down)
