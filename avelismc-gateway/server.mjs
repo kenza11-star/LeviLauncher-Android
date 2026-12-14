@@ -1,5 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import {createVision} from './vision.mjs';
 export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
  let lastPoll=null,session=null,ready=false,pending=null,lastResult=null,movement=null,movementAck=null;
  const clients=new Map(), keysAllowed=["forward","back","left","right","jump","sprint","sneak"];
@@ -41,13 +42,16 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const entries=Object.entries(aiTokens);
  if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use unique tokens of at least 32 characters and short AI names');
  const state=createState();
+ const vision=createVision();
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'move_player',description:'Queue a short movement input in the user-authorized private game. Check get_status for acknowledgment; it does not confirm player position.',inputSchema:{type:'object',properties:{direction:{type:'string',enum:['forward','back','left','right','jump']},durationMs:{type:'integer',minimum:80,maximum:800}},required:['direction','durationMs'],additionalProperties:false}},
  {name:'set_movement',description:'Replace the held movement keys, optionally apply a one-time relative camera delta. Movement continues while the device is ready and the renewable 60-second lease remains valid. Camera delta uses native input units, not degrees. Default Minecraft key bindings apply.',inputSchema:{type:'object',properties:{keys:{type:'array',items:{type:'string',enum:['forward','back','left','right','jump','sprint','sneak']},uniqueItems:true,maxItems:7},look:{type:'object',properties:{dx:{type:'number',minimum:-1200,maximum:1200},dy:{type:'number',minimum:-1200,maximum:1200}},required:['dx','dy'],additionalProperties:false}},required:['keys'],additionalProperties:false}},
  {name:'renew_movement',description:'Renew the current controller lease for 60 seconds. No total movement duration limit.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'stop_movement',description:'Request release of all AI-held movement keys and cancel queued pulse input.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
+ {name:'stop_movement',description:'Request release of all AI-held movement keys and cancel queued pulse input.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'request_screenshot',description:'Request a single JPEG of the game rendering surface when the user has enabled gameplay vision. Poll get_screenshot with the returned ID.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'get_screenshot',description:'Retrieve your requested gameplay image once. Returns pending until the device responds. No full-device screen capture.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:80}},required:['id'],additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
  const server=http.createServer(async(req,res)=>{
@@ -61,28 +65,34 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  if(req.method!=='POST'){res.setHeader('Allow','POST');return send(405);}
  if(!String(req.headers['content-type']??'').startsWith('application/json'))return send(415,{error:'JSON required'});
  if(req.url==='/mcp'&&req.headers['mcp-protocol-version']&&!versions.includes(req.headers['mcp-protocol-version']))return send(400,{error:'Unsupported protocol version'});
- let body='',size=0;for await(const chunk of req){size+=chunk.length;if(size>16384){return send(413,{error:'Body too large'})}body+=chunk.toString('utf8')}
+ let body='',size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}body+=chunk.toString('utf8')}
  let m;try{m=JSON.parse(body)}catch{return send(400,{error:'Invalid JSON'})}
  if(!m||typeof m!=='object'||Array.isArray(m))return send(400,{error:'Object required'});
- if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});return send(200,state.poll(m))}
+ if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;return send(200,{...state.poll(m),capture:vision.poll({...m,visionReady})})}
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
  state.seen(ai);
  if(!Object.hasOwn(m,'id'))return send(202);
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.2.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.3.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result=state.status();
+ if(name==='get_status')result={...state.status(),...vision.status()};
  else if(name==='move_player')result=state.enqueue(ai,args.direction,args.durationMs);
  else if(name==='set_movement')result=state.setMovement(ai,args.keys,args.look??null);
  else if(name==='renew_movement')result=state.renewMovement(ai);
  else if(name==='stop_movement')result=state.stopMovement();
+ else if(name==='request_screenshot')result=vision.request(ai);
+ else if(name==='get_screenshot'){
+   if(typeof args.id!=='string'||args.id.length>80)return fail(-32602,'Invalid capture ID');
+   result=vision.get(ai,args.id);
+   if(result.status==='ready')return reply({content:[{type:'image',data:result.data,mimeType:result.mimeType},{type:'text',text:JSON.stringify({width:result.width,height:result.height})}]});
+ }
  else return fail(-32602,'Unknown tool');
  return reply({content:[{type:'text',text:JSON.stringify(result)}],...(result.error?{isError:true}:{})});}
  default:return fail(-32601,'Method not found');

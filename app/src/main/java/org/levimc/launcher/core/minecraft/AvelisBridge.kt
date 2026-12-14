@@ -2,6 +2,13 @@ package org.levimc.launcher.core.minecraft
 
 import android.app.AlertDialog
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -40,6 +47,12 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     @Volatile private var running = false
     @Volatile private var armed = false
     @Volatile private var ready = false
+    @Volatile private var visionAllowed = false
+    @Volatile private var visionReady = false
+    @Volatile private var observation: JSONObject? = null
+    @Volatile private var visionAck: JSONObject? = null
+    private var captureId: String? = null
+    private val imageWorker = Executors.newSingleThreadExecutor()
     private var held: Int? = null
     private val continuousKeys = linkedSetOf<Int>()
     private var continuousId: String? = null
@@ -56,6 +69,12 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private val heartbeat = object : Runnable {
         override fun run() {
             ready = canControl()
+            val hud = PreloaderInput.isHudScreenOpen()
+            val menu = PreloaderInput.isShowingMenu() || PreloaderInput.isPauseMenuOpen()
+            val text = activity.isTextWidgetActive()
+            observation = JSONObject().put("hud", hud).put("menu", menu).put("textInput", text)
+            visionReady = canSee()
+            if (!visionReady) { visionAck = null; captureId = null }
             if (!ready && held != null) release(false, "Game lost focus or opened menu")
             if (continuousId != null && (!ready || SystemClock.elapsedRealtime() >= continuousDeadline ||
                         SystemClock.elapsedRealtime() - lastRelayResponse > 2500L)) {
@@ -95,7 +114,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         val endpoint = EditText(activity).apply { hint = "https://your-gateway.example"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
         val token = EditText(activity).apply { hint = "Device pairing token"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         val consent = CheckBox(activity).apply { text = "I am in my private world and allow AI movement and camera control." }
-        content.addView(endpoint); content.addView(token); content.addView(consent)
+        val visionConsent = CheckBox(activity).apply { text = "Allow AI to request screenshots of my private Minecraft gameplay." }
+        content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent)
         val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(content)
             .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create()
         dialog = d
@@ -112,10 +132,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             if (secret.length < 32) { token.error = "Use a token of at least 32 characters"; return@setOnClickListener }
             val allow = consent.isChecked
             d.dismiss()
-            start(raw, secret, allow)
+            start(raw, secret, allow, visionConsent.isChecked)
         }
     }
-    private fun start(origin: String, secret: String, allow: Boolean) {
+    private fun start(origin: String, secret: String, allow: Boolean, shareVision: Boolean) {
         stop()
         val epoch = ++generation
         val session = UUID.randomUUID().toString()
@@ -123,6 +143,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         remoteAck = null
         running = true
         armed = allow
+        visionAllowed = shareVision
         label?.text = "AI LINK  ·  Connecting"
         ui.post(heartbeat)
         loop = Thread({
@@ -130,7 +151,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             var delay = 350L
             while (running && generation == epoch && !Thread.currentThread().isInterrupted) {
                 try {
-                    val data = JSONObject().put("session",session).put("ready",ready)
+                    val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
+                    observation?.let { data.put("observation",it) }
+                    val sentVision = if (visionReady) visionAck else null
+                    sentVision?.let { data.put("visionAck",it) }
                     ack?.let { data.put("ack",it) }
                     remoteAck?.let { data.put("movementAck",it) }
                     val request = Request.Builder().url(origin + "/device/poll")
@@ -142,6 +166,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     }
                     if (generation != epoch || !running) break
                     lastRelayResponse = SystemClock.elapsedRealtime()
+                    if (sentVision != null && visionAck === sentVision) visionAck = null
                     ack = null
                     delay = 350L
                     val clients = response.optJSONArray("clients")
@@ -152,6 +177,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 val icon = when { name.contains("claude",true) -> "◈"; name.contains("gpt",true) || name.contains("chatgpt",true) -> "◎"; name.contains("codex",true) -> "⌘"; name.contains("gemini",true) -> "✦"; else -> "◇" }
                                 icon + " " + name
                             }
+                            response.optJSONObject("capture")?.let { capture(epoch,it.optString("id")) }
                             val move = response.optJSONObject("movement")
                             applyContinuous(move)
                             val activityText = if (continuousId != null && move != null)
@@ -160,7 +186,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 }.orEmpty()
                             else if (armed) "  ·  AI enabled" else "  ·  Manual"
                             label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
-                                activityText + "\nTap to disconnect"
+                                activityText + (if (visionReady) " · VISION" else "") + "\nTap to disconnect"
                         }
                     }
                     val action = response.optJSONObject("action")
@@ -179,6 +205,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     ui.post {
                         if (generation == epoch && running) {
                             pauseControl()
+                            visionAllowed = false
+                            visionReady = false
+                            visionAck = null
+                            captureId = null
                             label?.text = "AI LINK  ·  Reconnecting (manual)\nTap to disconnect"
                         }
                     }
@@ -188,8 +218,73 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             }
         },"AvelisMC-relay").apply { isDaemon = true; start() }
     }
+    private fun canSee(): Boolean = running && visionAllowed && activity.hasWindowFocus() &&
+        !activity.isFinishing && !activity.isDestroyed && !activity.isTextWidgetActive() &&
+        PreloaderInput.isHudScreenOpen() && !PreloaderInput.isShowingMenu() && !PreloaderInput.isPauseMenuOpen()
+
+    private fun gameSurface(view: View): SurfaceView? {
+        if (view is SurfaceView && view.isShown && view.holder.surface.isValid && view.width > 0 && view.height > 0) return view
+        if (view is ViewGroup) {
+            var best: SurfaceView? = null
+            for (i in 0 until view.childCount) {
+                val next = gameSurface(view.getChildAt(i)) ?: continue
+                if (best == null || next.width.toLong() * next.height > best.width.toLong() * best.height) best = next
+            }
+            return best
+        }
+        return null
+    }
+
+    private fun capture(epoch: Int, id: String) {
+        if (id.isBlank() || id == captureId || epoch != generation) return
+        if (!canSee()) { visionAck = result(id, false, "Vision unavailable"); return }
+        if (captureId != null) { visionAck = result(id, false, "Capture busy"); return }
+        val surface = gameSurface(activity.window.decorView)
+        if (surface == null) { visionAck = result(id, false, "Game surface unavailable"); return }
+        val scale = minOf(1.0, 960.0 / maxOf(surface.width, surface.height),
+            kotlin.math.sqrt(518400.0 / (surface.width.toDouble() * surface.height)))
+        val width = (surface.width * scale).toInt().coerceAtLeast(1)
+        val height = (surface.height * scale).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        captureId = id
+        try {
+            PixelCopy.request(surface, bitmap, { status ->
+                if (status != PixelCopy.SUCCESS || epoch != generation || captureId != id || !canSee()) {
+                    bitmap.recycle()
+                    if (captureId == id && epoch == generation) {
+                        captureId = null
+                        if (canSee()) visionAck = result(id, false, "PixelCopy failed: " + status)
+                    }
+                } else {
+                    try {
+                        imageWorker.execute {
+                            val data = try {
+                                val out = ByteArrayOutputStream()
+                                if (bitmap.compress(Bitmap.CompressFormat.JPEG, 68, out) && out.size() <= 262144)
+                                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP) else null
+                            } catch (_: Exception) { null }
+                            finally { bitmap.recycle() }
+                            ui.post {
+                                if (epoch == generation && captureId == id) {
+                                    captureId = null
+                                    if (canSee()) visionAck = if (data == null) result(id, false, "JPEG encoding failed")
+                                        else result(id, true, "Game surface captured").put("data",data).put("width",width).put("height",height)
+                                }
+                            }
+                        }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        bitmap.recycle()
+                        captureId = null
+                    }
+                }
+            }, ui)
+        } catch (_: Exception) {
+            bitmap.recycle(); captureId = null; visionAck = result(id, false, "Surface capture failed")
+        }
+    }
+
     private fun canControl(): Boolean = running && armed && activity.hasWindowFocus() &&
-        !activity.isFinishing && !activity.isDestroyed && PreloaderInput.isHudScreenOpen() &&
+        !activity.isFinishing && !activity.isDestroyed && !activity.isTextWidgetActive() && PreloaderInput.isHudScreenOpen() &&
         !PreloaderInput.isShowingMenu() && !PreloaderInput.isPauseMenuOpen()
     private fun movementCode(name: String): Int? = when (name) {
         "forward" -> KeyEvent.KEYCODE_W
@@ -333,6 +428,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     fun stop() {
         ++generation
         running = false; armed = false; ready = false
+        visionAllowed = false; visionReady = false; visionAck = null; captureId = null; observation = null
         ui.removeCallbacks(heartbeat)
         release(false,"Disconnected")
         clearContinuous()
@@ -344,6 +440,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     fun dispose() {
         dialog?.dismiss()
         stop()
+        imageWorker.shutdown()
         label?.let { (it.parent as? ViewGroup)?.removeView(it) }
         label = null
     }
