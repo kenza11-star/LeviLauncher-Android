@@ -225,7 +225,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             val sequence = response.optJSONObject("sequence")
                             actionSequence.update(sequence)
                             if (sequence == null) sequenceAck = null
-                            val activityText = if (guiSession != null) " · GUI" else if (actionSequence.active) " · " + actionSequence.progress
+                            val survival = response.optJSONObject("survival")
+                            val activityText = if (survival != null) " · " + survival.optString("phase").take(24)
+                            else if (guiSession != null) " · GUI" else if (actionSequence.active) " · " + actionSequence.progress
                             else if (continuousId != null && move != null)
                                 " · " + move.optJSONArray("keys")?.let { arr ->
                                     (0 until arr.length()).joinToString("+") { arr.optString(it) }
@@ -235,7 +237,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             val pos = world?.optJSONArray("position")
                             val stats = if (pos != null && pos.length()==3)
                                 " · XYZ " + (0..2).joinToString(" ") { kotlin.math.floor(pos.optDouble(it)).toInt().toString() } +
-                                    " · HP " + (world?.optDouble("health") ?: 0.0).toInt()
+                                    " · HP " + (world?.optDouble("health") ?: 0.0).toInt() +
+                                    (if (world?.has("hunger")==true && !world.isNull("hunger")) " · FOOD " + world.optDouble("hunger").toInt() else "")
                             else ""
                             label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
                                 " · " + latency + "ms" + activityText + (if (navigation != null) " · NAV" else "") +

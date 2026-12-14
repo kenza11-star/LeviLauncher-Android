@@ -25,6 +25,8 @@ system.runInterval(()=>{
   try{
    frame.entities=p.dimension.getEntities({location:q,maxDistance:12,closest:16}).filter(e=>e.typeId!=="minecraft:player").slice(0,12).map(e=>[e.typeId,e.location.x,e.location.y,e.location.z]);
   }catch{}
+  try{const h=p.getComponent("minecraft:player.hunger");if(h&&Number.isFinite(h.currentValue))frame.hunger=h.currentValue}catch{}
+  try{const hit=p.getBlockFromViewDirection({maxDistance:5});if(hit?.block){const b=hit.block;frame.target={id:b.typeId,position:[b.location.x,b.location.y,b.location.z]}}else frame.target=null}catch{}
   console.warn("AVELIS_WORLD_V1:"+JSON.stringify(frame));
  }catch{/* No guessed values when data is unavailable. */}
 },20);

@@ -7,7 +7,9 @@ export function validate(frame,now=Date.now()){
  const equipment=Array.isArray(frame.equipment)&&frame.equipment.length<=5&&frame.equipment.every(e=>Array.isArray(e)&&e.length===3&&["Head","Chest","Legs","Feet","Offhand"].includes(e[0])&&validId(e[1])&&Number.isInteger(e[2])&&e[2]>0&&e[2]<=255)?frame.equipment.map(e=>[...e]):null;
  const entities=Array.isArray(frame.entities)&&frame.entities.length<=12&&frame.entities.every(e=>Array.isArray(e)&&e.length===4&&validId(e[0])&&e.slice(1).every(v=>Number.isFinite(v)&&Math.abs(v)<30000000))?frame.entities.map(e=>[...e]):null;
  const layers=Array.isArray(frame.layers)&&frame.layers.length===3&&frame.layers.every(l=>Array.isArray(l)&&l.length===n&&l.every(r=>typeof r==="string"&&r.length===n&&/^[01?]+$/.test(r)))&&JSON.stringify(frame.layers[1])===JSON.stringify(frame.grid)?frame.layers.map(l=>[...l]):null;
- return {v:1,t:frame.t,dimension:frame.dimension,position:[...frame.position],rotation:[...frame.rotation],health:frame.health,selected:frame.selected,inventory:frame.inventory.map(x=>[...x]),radius:frame.radius,grid:[...frame.grid],equipment,entities,layers};
+ const hunger=Number.isFinite(frame.hunger)&&frame.hunger>=0&&frame.hunger<=20?frame.hunger:null;
+ const target=frame.target===null?null:frame.target&&validId(frame.target.id)&&Array.isArray(frame.target.position)&&frame.target.position.length===3&&frame.target.position.every(v=>Number.isInteger(v)&&Math.abs(v)<30000000)?{id:frame.target.id,position:[...frame.target.position]}:undefined;
+ return {v:1,t:frame.t,dimension:frame.dimension,position:[...frame.position],rotation:[...frame.rotation],health:frame.health,selected:frame.selected,inventory:frame.inventory.map(x=>[...x]),radius:frame.radius,grid:[...frame.grid],equipment,entities,layers,hunger,...(target!==undefined?{target}:{})};
 }
 export function route(frame,x,y,z){
  if(![x,y,z].every(Number.isInteger))return {error:"Integer block coordinates required"};
