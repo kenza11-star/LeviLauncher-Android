@@ -23,6 +23,6 @@
     }
   ],
   "vars": {
-    "AVELIS_NO_AUTH": "false"
+    "AVELIS_NO_AUTH": "true"
   }
 }
