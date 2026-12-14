@@ -8,6 +8,8 @@ import {recipeChain,blueprint,createMemory} from './planner.mjs';
 import {createGui,inventoryChecks} from './gui.mjs';
 import {createSurvival} from './survival.mjs';
 import {inspectBlueprint,createBuilder} from './building.mjs';
+import {createLedger} from './ledger.mjs';
+import {fileStorage} from './persistence.mjs';
 export function normalizeSteps(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
  let total=0,out=[];
@@ -70,7 +72,7 @@ export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
  };
 }
 
-export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=8787}){
+export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=8787,stateFile}){
  if(typeof deviceToken!=='string'||deviceToken.length<32||!aiTokens||typeof aiTokens!=='object'||Array.isArray(aiTokens))throw Error('Set a device token and AI token map');
  const entries=Object.entries(aiTokens);
  if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use unique tokens of at least 32 characters and short AI names');
@@ -83,6 +85,18 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const gui=createGui(),checks=inventoryChecks();
  const survival=createSurvival({state,navigator,route});
  const builder=createBuilder({state,inspect:inspectBlueprint});
+ const ledger=createLedger(fileStorage(stateFile));
+ const checkpointOwners=new Map();let wasReady=false,ledgerError=null;
+ function checkpoint(kind,engine){
+  const {active,last}=engine.status();
+  if(active){checkpointOwners.set(kind,{id:active.id,owner:active.owner});const r=ledger.record(active.owner,kind,active,null);if(r.error)ledgerError=r.error}
+  else {const previous=checkpointOwners.get(kind);if(previous){const r=ledger.record(previous.owner,kind,null,last?.id===previous.id?last:{id:previous.id,status:'stopped'});if(r.error)ledgerError=r.error;else checkpointOwners.delete(kind)}}
+ }
+ function syncLedger(ready){
+  checkpoint('navigation',navigator);checkpoint('survival',survival);checkpoint('building',builder);checkpoint('gui',gui);
+  if(wasReady&&!ready&&!gui.status().active){const r=ledger.interrupt('disconnect');if(r.error)ledgerError=r.error}
+  wasReady=ready||!!gui.status().active;
+ }
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
@@ -116,8 +130,19 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
 {"name":"start_build","description":"Start experimental shelter placement loop using currently aimed support and observed empty target","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"width":{"type":"integer","minimum":5,"maximum":12},"depth":{"type":"integer","minimum":5,"maximum":12},"height":{"type":"integer","minimum":3,"maximum":6},"block":{"type":"string"}},"required":["x","y","z","width","depth","height","block"],"additionalProperties":false}},
 {"name":"get_build_status","description":"Read observed build progress","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"stop_build","description":"Cancel active build","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"queue_task","description":"Add a shared task description; no automatic execution","inputSchema":{"type":"object","properties":{"title":{"type":"string","maxLength":160}},"required":["title"],"additionalProperties":false}},
+{"name":"list_tasks","description":"List shared task queue","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"claim_task","description":"Claim queued or interrupted task with current local control consent","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
+{"name":"update_task","description":"Report done, release or cancel your task; reported status is not verified gameplay","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"status":{"type":"string","enum":["done","queued","cancelled"]}},"required":["id","status"],"additionalProperties":false}},
+{"name":"purge_tasks","description":"Delete finished tasks created by you","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"save_memory","description":"Store owner-private gameplay note; do not store secrets","inputSchema":{"type":"object","properties":{"key":{"type":"string","maxLength":40},"value":{"type":"string","maxLength":400}},"required":["key","value"],"additionalProperties":false}},
+{"name":"list_memory","description":"Read your private notes","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"delete_memory","description":"Delete a private note","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}},
+{"name":"get_checkpoints","description":"Read your recent observed engine progress; restart never resumes input automatically","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"get_capabilities","description":"Compact version, tool count and schema fingerprint for client-side cache","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
+ const schemaHash=crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex');
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
  const server=http.createServer(async(req,res)=>{
  const send=(code,data)=>{res.writeHead(code,{'Cache-Control':'no-store',...(data===undefined?{}:{'Content-Type':'application/json'})});res.end(data===undefined?'':JSON.stringify(data))};
@@ -136,7 +161,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  if(req.url==='/device/poll'){
   if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});
   const o=m.observation;
-  if(worldSession!==m.session){builder.cancel("Device session changed");survival.cancel("Device session changed");navigator.cancel("Device session changed");gui.cancel("Device session changed");checks.clear();memory.clear();worldFrame=null;worldSession=m.session}
+  if(worldSession!==m.session){if(worldSession!==null){const r=ledger.interrupt('session changed');if(r.error)ledgerError=r.error;checkpointOwners.clear();wasReady=false}builder.cancel("Device session changed");survival.cancel("Device session changed");navigator.cancel("Device session changed");gui.cancel("Device session changed");checks.clear();memory.clear();worldFrame=null;worldSession=m.session}
   const gp=gui.poll(m),gs=gui.status();
   const hud=o?.hud===true&&o.menu===false&&o.textInput===false;
   const menu=gs.active?.phase==='menu'&&m.guiMode==='menu'&&o?.gui===true&&o.hud===false&&o.menu===true&&o.textInput===false;
@@ -144,7 +169,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
   worldFrame=hud&&visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;
   const capture=vision.poll({...m,visionReady,observation:{...o,gui:!!menu}});
   const reply=state.poll({...m,ready:m.ready&&!gs.active,sequenceReady:m.sequenceReady&&!gs.active});
-  navigator.tick(currentWorld());survival.tick(currentWorld());builder.tick(currentWorld());const active=state.status();
+  navigator.tick(currentWorld());survival.tick(currentWorld());builder.tick(currentWorld());const active=state.status();syncLedger(active.ready);
   return send(200,{...reply,action:reply.action&&active.pending?.id===reply.action.id?reply.action:null,sequence:reply.sequence&&active.sequence?.id===reply.sequence.id?reply.sequence:null,capture,navigation:navigator.status().active,survival:survival.status().active,building:builder.status().active,guiAction:gp.action,guiLease:gp.lease});
  }
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
@@ -153,14 +178,24 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.11.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.12.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status()};
+ if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status(),ledger:{persistent:!!stateFile,error:ledgerError}};
+ else if(name==='get_capabilities')result={version:'0.12.0',toolCount:tools.length,schemaHash,persistence:!!stateFile};
+ else if(name==='queue_task')result=ledger.add(ai,args.title);
+ else if(name==='list_tasks')result={tasks:ledger.list()};
+ else if(name==='claim_task')result=ledger.claim(ai,args.id,state.status().ready&&!!currentWorld());
+ else if(name==='update_task')result=ledger.update(ai,args.id,args.status);
+ else if(name==='purge_tasks')result=ledger.purge(ai);
+ else if(name==='save_memory')result=ledger.note(ai,args.key,args.value);
+ else if(name==='list_memory')result={notes:ledger.notes(ai)};
+ else if(name==='delete_memory')result=ledger.deleteNote(ai,args.key);
+ else if(name==='get_checkpoints')result={checkpoints:ledger.history(ai),persistent:!!stateFile,error:ledgerError};
  else if(name==='get_build_status')result=builder.status();
  else if(name==='stop_build'){builder.cancel();result={status:'stop_requested'}}
  else if(name==='inspect_blueprint')result=inspectBlueprint(currentWorld(),blueprint(args));
@@ -186,7 +221,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
   else if(name==='list_waypoints')result={waypoints:memory.list(ai)};
   else result=recipeChain(f,args.item,args.count);
  }
- else if(name==='stop_movement'){builder.cancel();survival.cancel();gui.cancel('Stop requested');navigator.cancel();result=state.stopMovement()}
+ else if(name==='stop_movement'){builder.cancel();survival.cancel();gui.cancel('Stop requested');navigator.cancel();result=state.stopMovement();const r=ledger.interrupt('manual stop');if(r.error)ledgerError=r.error}
  else if(navigator.status().active&&['move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'Navigation owns the input; call stop_movement first'};
  else if(['get_world_state','get_inventory','plan_navigation','plan_crafting','survival_next_goal'].includes(name)){
   const f=currentWorld();
@@ -218,5 +253,5 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  server.requestTimeout=10000;server.headersTimeout=5000;return {server,start:()=>server.listen(port,host)};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const config=createGateway({deviceToken:process.env.AVELIS_DEVICE_TOKEN,aiTokens:JSON.parse(process.env.AVELIS_AI_TOKENS||'{}'),host:process.env.HOST||'127.0.0.1',port:Number(process.env.PORT||8787)});config.start();
+ const config=createGateway({deviceToken:process.env.AVELIS_DEVICE_TOKEN,aiTokens:JSON.parse(process.env.AVELIS_AI_TOKENS||'{}'),host:process.env.HOST||'127.0.0.1',port:Number(process.env.PORT||8787),stateFile:process.env.AVELIS_STATE_FILE});config.start();
 }

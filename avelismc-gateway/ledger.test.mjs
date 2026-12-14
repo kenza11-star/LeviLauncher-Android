@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createLedger} from './ledger.mjs';
+import {fileStorage} from './persistence.mjs';
+function testLedger(factory){
+ const a=(x,m)=>{if(!x)throw Error(m)};let t=1000,n=0,snapshot=null;
+ const options={load:()=>snapshot,save:x=>{snapshot=JSON.parse(JSON.stringify(x))},clock:()=>t,id:()=>`id-${++n}`};
+ let l=factory(options);
+ a(typeof l.add==="function","ledger missing");
+ const task=l.add("GPT","Build shelter");a(task.status==="queued","queue");
+ a(l.claim("Claude",task.id,false).error,"live permission required");
+ a(l.claim("Claude",task.id,true).status==="claimed","claim");
+ a(l.claim("GPT",task.id,true).error,"exclusive claim");
+ a(l.update("GPT",task.id,"done").error,"owner only");
+ l.note("Claude","home","Near river");a(l.notes("GPT").length===0,"private notes");
+ l.record("Claude","building",{id:"job",phase:"placing",verified:3,total:8},null);
+ a(l.history("Claude").length===1,"checkpoint");
+ l.record("Claude","building",{id:"job",phase:"placing",verified:3,total:8},null);a(l.history("Claude").length===1,"dedup");
+ l=factory(options);a(l.list()[0].status==="interrupted","restart interrupts claim");
+ a(l.history("Claude")[0].status==="interrupted","restart checkpoint");
+ a(l.notes("Claude")[0].value==="Near river","notes restored");
+ a(l.claim("GPT",task.id,true).status==="claimed","explicit recovery");
+ a(l.update("GPT",task.id,"done").status==="done","reported done");
+ a(l.deleteNote("Claude","home").removed,"delete note");
+ a(l.add("GPT","").error,"validate task");
+ const failure=factory({load:()=>null,save:()=>{throw Error("disk error")},clock:()=>t,id:()=>"bad"});a(failure.add("GPT","test").error&&failure.list().length===0,"write rollback");
+}
+test('task ownership, notes and checkpoint recovery',()=>testLedger(createLedger));
+test('atomic file round trip and invalid file preservation',()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'avelis-ledger-'));try{const file=path.join(dir,'state.json');let l=createLedger(fileStorage(file));const t=l.add('GPT','Build shelter');l.claim('Claude',t.id,true);l=createLedger(fileStorage(file));assert.equal(l.list()[0].status,'interrupted');fs.writeFileSync(file,'bad');assert.throws(()=>createLedger(fileStorage(file)));assert.equal(fs.readFileSync(file,'utf8'),'bad')}finally{fs.rmSync(dir,{recursive:true,force:true})}});
