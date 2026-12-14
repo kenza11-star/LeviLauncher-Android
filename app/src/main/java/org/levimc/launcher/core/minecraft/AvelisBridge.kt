@@ -56,6 +56,16 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     })
     @Volatile private var visionAllowed = false
     @Volatile private var worldAllowed = false
+    @Volatile private var guiAllowed = false
+    @Volatile private var guiMode = "blocked"
+    @Volatile private var guiAck: JSONObject? = null
+    private var guiSession: String? = null
+    private var guiUntil = 0L
+    private var guiPending: String? = null
+    private var guiKey: Int? = null
+    private var guiButton: Int? = null
+    private var guiTicket: String? = null
+    private var guiTicketAt = 0L
     @Volatile private var visionReady = false
     @Volatile private var observation: JSONObject? = null
     @Volatile private var visionAck: JSONObject? = null
@@ -76,13 +86,14 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private var loop: Thread? = null
     private val heartbeat = object : Runnable {
         override fun run() {
-            ready = canControl()
+            updateGuiMode()
+            ready = canControl() && guiSession == null
             val hud = PreloaderInput.isHudScreenOpen()
             val menu = PreloaderInput.isShowingMenu() || PreloaderInput.isPauseMenuOpen()
             val text = activity.isTextWidgetActive()
             visionReady = canSee()
             sequenceReady = ready && PojavControls.isEnabled()
-            observation = JSONObject().put("hud", hud).put("menu", menu).put("textInput", text).also { info ->
+            observation = JSONObject().put("hud", hud).put("menu", menu).put("textInput", text).put("gui",guiMode=="menu").also { info ->
                 if (visionReady) activity.avelisHotbarCounts()?.let { counts ->
                     info.put("hotbar", JSONArray().also { array -> counts.forEach { array.put(it) } })
                 }
@@ -130,7 +141,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         val consent = CheckBox(activity).apply { text = "I am in my private world and allow AI movement and camera control." }
         val visionConsent = CheckBox(activity).apply { text = "Allow AI to request screenshots of my private Minecraft gameplay." }
         val worldConsent = CheckBox(activity).apply { text = "Share coordinates, main inventory and nearby block map (private telemetry pack)." }
-        content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent); content.addView(worldConsent)
+        val guiConsent = CheckBox(activity).apply { text = "Allow AI inventory and crafting GUI interaction in this private world." }
+        content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent); content.addView(worldConsent); content.addView(guiConsent)
         val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(content)
             .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create()
         dialog = d
@@ -147,10 +159,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             if (secret.length < 32) { token.error = "Use a token of at least 32 characters"; return@setOnClickListener }
             val allow = consent.isChecked
             d.dismiss()
-            start(raw, secret, allow, visionConsent.isChecked, worldConsent.isChecked)
+            start(raw, secret, allow, visionConsent.isChecked, worldConsent.isChecked, guiConsent.isChecked)
         }
     }
-    private fun start(origin: String, secret: String, allow: Boolean, shareVision: Boolean, shareWorld: Boolean) {
+    private fun start(origin: String, secret: String, allow: Boolean, shareVision: Boolean, shareWorld: Boolean, allowGui: Boolean) {
         stop()
         val epoch = ++generation
         val session = UUID.randomUUID().toString()
@@ -160,6 +172,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         armed = allow
         visionAllowed = shareVision
         worldAllowed = shareWorld && shareVision
+        guiAllowed = allowGui && allow && shareVision
         val worldReader = AvelisWorldTelemetry(listOfNotNull(activity.filesDir,activity.getExternalFilesDir(null)))
         label?.text = "AI LINK  ·  Connecting"
         ui.post(heartbeat)
@@ -170,7 +183,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
                     data.put("sequenceReady", sequenceReady)
-                    val world = if (worldAllowed && visionReady) worldReader.read() else null
+                    data.put("guiMode",guiMode)
+                    guiAck?.let { data.put("guiAck",it) }
+                    val world = if (worldAllowed && visionReady && guiMode!="menu") worldReader.read() else null
                     data.put("worldTelemetryReady", world != null)
                     world?.let { data.put("worldFrame",it) }
                     sequenceAck?.let { data.put("sequenceAck",it) }
@@ -201,13 +216,16 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 val icon = when { name.contains("claude",true) -> "◈"; name.contains("gpt",true) || name.contains("chatgpt",true) -> "◎"; name.contains("codex",true) -> "⌘"; name.contains("gemini",true) -> "✦"; else -> "◇" }
                                 icon + " " + name
                             }
-                            response.optJSONObject("capture")?.let { capture(epoch,it.optString("id")) }
+                            val lease=response.optJSONObject("guiLease")
+                            if (lease==null && guiSession!=null) clearGui()
+                            response.optJSONObject("guiAction")?.let { if(lease!=null) executeGui(it,lease) }
+                            response.optJSONObject("capture")?.let { capture(epoch,it.optString("id"),it.optString("scope","hud")) }
                             val move = response.optJSONObject("movement")
                             applyContinuous(move)
                             val sequence = response.optJSONObject("sequence")
                             actionSequence.update(sequence)
                             if (sequence == null) sequenceAck = null
-                            val activityText = if (actionSequence.active) " · " + actionSequence.progress
+                            val activityText = if (guiSession != null) " · GUI" else if (actionSequence.active) " · " + actionSequence.progress
                             else if (continuousId != null && move != null)
                                 " · " + move.optJSONArray("keys")?.let { arr ->
                                     (0 until arr.length()).joinToString("+") { arr.optString(it) }
@@ -256,7 +274,74 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     }
     private fun canSee(): Boolean = running && visionAllowed && activity.hasWindowFocus() &&
         !activity.isFinishing && !activity.isDestroyed && !activity.isTextWidgetActive() &&
-        PreloaderInput.isHudScreenOpen() && !PreloaderInput.isShowingMenu() && !PreloaderInput.isPauseMenuOpen()
+        !PreloaderInput.isPauseMenuOpen() && ((PreloaderInput.isHudScreenOpen() && !PreloaderInput.isShowingMenu()) || guiMenu())
+
+    private fun guiBase(): Boolean = running && armed && guiAllowed && visionAllowed && activity.hasWindowFocus() &&
+        !activity.isFinishing && !activity.isDestroyed && !activity.isTextWidgetActive() &&
+        !PreloaderInput.isPauseMenuOpen() && PojavControls.isEnabled() &&
+        SystemClock.elapsedRealtime()-lastRelayResponse<=2500L
+    private fun guiMenu(): Boolean = guiBase() && guiSession!=null && SystemClock.elapsedRealtime()<guiUntil &&
+        !PreloaderInput.isHudScreenOpen() && PreloaderInput.isShowingMenu()
+    private fun updateGuiMode() {
+        if(!guiBase() || (guiSession!=null && SystemClock.elapsedRealtime()>=guiUntil)){
+            clearGui();guiMode="blocked";return
+        }
+        guiMode=when {
+            guiMenu() -> "menu"
+            PreloaderInput.isHudScreenOpen() && !PreloaderInput.isShowingMenu() -> "hud"
+            guiPending!=null && guiSession!=null -> "hud"
+            else -> "blocked"
+        }
+        if(guiMode=="blocked")clearGui()
+    }
+    private fun releaseGuiInput(){
+        guiButton?.let { try { activity.pojavSendMouseButton(it,false) } catch (_:Exception){} catch (_:LinkageError){} }
+        guiKey?.let { try { activity.pojavSendKey(it,false) } catch (_:Exception){} catch (_:LinkageError){} }
+        guiButton=null;guiKey=null
+    }
+    private fun clearGui(){releaseGuiInput();guiSession=null;guiPending=null;guiTicket=null;guiUntil=0L}
+    private fun executeGui(action:JSONObject,lease:JSONObject){
+        val id=action.optString("id");val session=action.optString("sessionId");val type=action.optString("type")
+        if(id.isBlank()||session.isBlank()||guiPending!=null||guiAck?.optString("id")==id)return
+        fun reject(msg:String){clearGui();guiAck=result(id,false,msg)}
+        if(!guiBase()||session!=lease.optString("id")){reject("GUI permission unavailable");return}
+        val opening=type=="inventory"||type=="interact"
+        if(opening){
+            if(guiSession!=null||!PreloaderInput.isHudScreenOpen()||PreloaderInput.isShowingMenu()||held!=null||continuousId!=null||actionSequence.active){reject("Gameplay not idle");return}
+            guiSession=session;guiUntil=SystemClock.elapsedRealtime()+lease.optLong("remainingMs").coerceIn(0L,120000L)
+        }else if(guiSession!=session||!guiMenu()){reject("GUI closed");return}
+        guiPending=id
+        try{
+            check(PojavControlsMod.initialize())
+            when(type){
+                "inventory" -> {guiKey=69;activity.pojavSendKey(69,true)}
+                "interact" -> {guiButton=MotionEvent.BUTTON_SECONDARY;activity.pojavSendMouseButton(MotionEvent.BUTTON_SECONDARY,true)}
+                "close" -> {guiKey=27;activity.pojavSendKey(27,true)}
+                "tap" -> {
+                    val x=action.optDouble("x",Double.NaN);val y=action.optDouble("y",Double.NaN)
+                    check(x.isFinite()&&y.isFinite()&&x>=0&&x<1&&y>=0&&y<1)
+                    check(guiTicket==action.optString("captureId")&&SystemClock.elapsedRealtime()-guiTicketAt<=12000L)
+                    guiTicket=null
+                    val surface=gameSurface(activity.window.decorView)?:error("No game surface")
+                    val loc=IntArray(2);val decor=IntArray(2)
+                    surface.getLocationInWindow(loc);activity.window.decorView.getLocationInWindow(decor)
+                    activity.pojavSendPointer((loc[0]-decor[0]+x*surface.width).toFloat(),(loc[1]-decor[1]+y*surface.height).toFloat())
+                    guiButton=MotionEvent.BUTTON_PRIMARY;activity.pojavSendMouseButton(MotionEvent.BUTTON_PRIMARY,true)
+                }
+                else -> error("Unknown action")
+            }
+            ui.postDelayed({
+                if(guiPending==id){releaseGuiInput();ui.postDelayed({
+                    if(guiPending==id){
+                        updateGuiMode()
+                        val ok=guiBase() && (if(type=="close")guiMode=="hud" else guiMode=="menu")
+                        guiPending=null;guiAck=result(id,ok,if(ok)"Input dispatched; verify result" else "Expected screen not observed")
+                        if(!ok||type=="close")clearGui()
+                    }
+                },350L)}
+            },100L)
+        }catch(_:Exception){reject("GUI input failed")}catch(_:LinkageError){reject("Native input unavailable")}
+    }
 
     private fun gameSurface(view: View): SurfaceView? {
         if (view is SurfaceView && view.isShown && view.holder.surface.isValid && view.width > 0 && view.height > 0) return view
@@ -271,9 +356,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         return null
     }
 
-    private fun capture(epoch: Int, id: String) {
+    private fun capture(epoch: Int, id: String, scope: String) {
         if (id.isBlank() || id == captureId || epoch != generation) return
-        if (!canSee()) { visionAck = result(id, false, "Vision unavailable"); return }
+        if (!canSee() || (scope=="gui")!=guiMenu()) { visionAck = result(id, false, "Vision unavailable"); return }
         if (captureId != null) { visionAck = result(id, false, "Capture busy"); return }
         val surface = gameSurface(activity.window.decorView)
         if (surface == null) { visionAck = result(id, false, "Game surface unavailable"); return }
@@ -303,8 +388,11 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             ui.post {
                                 if (epoch == generation && captureId == id) {
                                     captureId = null
-                                    if (canSee()) visionAck = if (data == null) result(id, false, "JPEG encoding failed")
-                                        else result(id, true, "Game surface captured").put("data",data).put("width",width).put("height",height)
+                                    if (canSee() && (scope=="gui")==guiMenu()) {
+                                        visionAck = if(data==null)result(id,false,"JPEG encoding failed")
+                                            else result(id,true,"Game surface captured").put("data",data).put("width",width).put("height",height)
+                                        if(data!=null&&scope=="gui"){guiTicket=id;guiTicketAt=SystemClock.elapsedRealtime()}
+                                    }
                                 }
                             }
                         }
@@ -456,6 +544,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     }
     fun pauseControl() {
         armed = false; ready = false; sequenceReady = false
+        clearGui();guiMode="blocked"
         actionSequence.cancel("Manual takeover")
         release(false,"Manual takeover")
         clearContinuous()
@@ -466,6 +555,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         ++generation
         running = false; armed = false; ready = false; sequenceReady = false
         actionSequence.reset()
+        clearGui();guiAllowed=false;guiMode="blocked";guiAck=null
         sequenceAck = null
         visionAllowed = false; worldAllowed = false; visionReady = false; visionAck = null; captureId = null; observation = null
         ui.removeCallbacks(heartbeat)

@@ -36,7 +36,7 @@ test('HTTP authentication and MCP discovery',async()=>{
  assert.equal((await post('/mcp',ai,{}, {origin:'https://evil.example'})).status,403);
  assert.equal((await post('/device/poll',ai,{session:'a',ready:true})).status,401);
  const discovery=await post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'});
- assert.equal((await discovery.json()).result.tools.length,20);
+ assert.equal((await discovery.json()).result.tools.length,25);
  assert.equal((await post('/device/poll',device,{session:'a',ready:true})).status,200);
  const action=await post('/mcp',ai,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'move_player',arguments:{direction:'forward',durationMs:200}}});
  assert.equal(JSON.parse((await action.json()).result.content[0].text).status,'queued');

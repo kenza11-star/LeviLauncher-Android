@@ -5,6 +5,7 @@ import {createVision} from './vision.mjs';
 import {validate,route,craft,next} from './world.mjs';
 import {createNavigator} from './navigation.mjs';
 import {recipeChain,blueprint,createMemory} from './planner.mjs';
+import {createGui,inventoryChecks} from './gui.mjs';
 export function normalizeSteps(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
  let total=0,out=[];
@@ -77,6 +78,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const currentWorld=()=>vision.status().visionReady&&worldFrame?validate(worldFrame):null;
  const navigator=createNavigator({state,route});
  const memory=createMemory();
+ const gui=createGui(),checks=inventoryChecks();
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
@@ -98,6 +100,11 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  {name:'save_waypoint',description:'Save current observed position in owner-only session memory.',inputSchema:{type:'object',properties:{label:{type:'string',maxLength:40}},required:['label'],additionalProperties:false}},
  {name:'list_waypoints',description:'List your session waypoints while telemetry is authorized.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'delete_waypoint',description:'Delete your waypoint.',inputSchema:{type:'object',properties:{label:{type:'string',maxLength:40}},required:['label'],additionalProperties:false}},
+{"name":"open_gui","description":"Open inventory or aimed container in locally authorized private gameplay","inputSchema":{"type":"object","properties":{"type":{"type":"string","enum":["inventory","interact"]}},"required":["type"],"additionalProperties":false}},
+{"name":"gui_click","description":"Click normalized coordinates from fresh retrieved GUI screenshot","inputSchema":{"type":"object","properties":{"captureId":{"type":"string"},"x":{"type":"number","minimum":0,"exclusiveMaximum":1},"y":{"type":"number","minimum":0,"exclusiveMaximum":1}},"required":["captureId","x","y"],"additionalProperties":false}},
+{"name":"close_gui","description":"Close current GUI","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"begin_inventory_check","description":"Record item count baseline","inputSchema":{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":256}},"required":["item","count"],"additionalProperties":false}},
+{"name":"verify_inventory_change","description":"Compare fresh inventory with baseline","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
@@ -115,21 +122,40 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}chunks.push(chunk)}const body=Buffer.concat(chunks).toString('utf8');
  let m;try{m=JSON.parse(body)}catch{return send(400,{error:'Invalid JSON'})}
  if(!m||typeof m!=='object'||Array.isArray(m))return send(400,{error:'Object required'});
- if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;if(worldSession!==m.session){navigator.cancel("Device session changed");memory.clear();worldFrame=null;worldSession=m.session}worldFrame=visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;const capture=vision.poll({...m,visionReady});const reply=state.poll(m);navigator.tick(currentWorld());const active=state.status();return send(200,{...reply,action:reply.action&&active.pending?.id===reply.action.id?reply.action:null,capture,navigation:navigator.status().active})}
+ if(req.url==='/device/poll'){
+  if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});
+  const o=m.observation;
+  if(worldSession!==m.session){navigator.cancel("Device session changed");gui.cancel("Device session changed");checks.clear();memory.clear();worldFrame=null;worldSession=m.session}
+  const gp=gui.poll(m),gs=gui.status();
+  const hud=o?.hud===true&&o.menu===false&&o.textInput===false;
+  const menu=gs.active?.phase==='menu'&&m.guiMode==='menu'&&o?.gui===true&&o.hud===false&&o.menu===true&&o.textInput===false;
+  const visionReady=m.visionReady===true&&(hud||menu);
+  worldFrame=hud&&visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;
+  const capture=vision.poll({...m,visionReady,observation:{...o,gui:!!menu}});
+  const reply=state.poll({...m,ready:m.ready&&!gs.active,sequenceReady:m.sequenceReady&&!gs.active});
+  navigator.tick(currentWorld());const active=state.status();
+  return send(200,{...reply,action:reply.action&&active.pending?.id===reply.action.id?reply.action:null,capture,navigation:navigator.status().active,guiAction:gp.action,guiLease:gp.lease});
+ }
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
  state.seen(ai);
  if(!Object.hasOwn(m,'id'))return send(202);
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.8.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.9.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status()};
+ if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status()};
+ else if(name==='open_gui'){const a=state.status();result=gui.start(ai,args.type,!a.pending&&!a.movement&&!a.sequence&&!navigator.status().active&&a.ready)}
+ else if(name==='gui_click')result=gui.tap(ai,args.captureId,args.x,args.y);
+ else if(name==='close_gui')result=gui.close(ai);
+ else if(name==='begin_inventory_check')result=checks.begin(ai,currentWorld(),args.item,args.count);
+ else if(name==='verify_inventory_change')result=checks.verify(ai,currentWorld(),args.id);
+ else if(gui.status().active&&['navigate_to','move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'GUI owns input; close_gui or stop_movement first'};
  else if(name==='navigate_to')result=navigator.start(ai,currentWorld(),{x:args.x,y:args.y,z:args.z});
  else if(name==='plan_shelter')result=blueprint(args);
  else if(name==='delete_waypoint')result=memory.remove(ai,args.label);
@@ -140,7 +166,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
   else if(name==='list_waypoints')result={waypoints:memory.list(ai)};
   else result=recipeChain(f,args.item,args.count);
  }
- else if(name==='stop_movement'){navigator.cancel();result=state.stopMovement()}
+ else if(name==='stop_movement'){gui.cancel('Stop requested');navigator.cancel();result=state.stopMovement()}
  else if(navigator.status().active&&['move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'Navigation owns the input; call stop_movement first'};
  else if(['get_world_state','get_inventory','plan_navigation','plan_crafting','survival_next_goal'].includes(name)){
   const f=currentWorld();
@@ -157,11 +183,11 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
 
  else if(name==='run_actions')result=state.startSequence(ai,args.steps);
  else if(name==='get_hotbar'){const v=vision.status();result=v.visionReady&&v.observation?.hotbar?{counts:v.observation.hotbar,receivedAt:v.observation.receivedAt}:{error:'Hotbar tracking or gameplay observation unavailable'}}
- else if(name==='request_screenshot')result=vision.request(ai);
+ else if(name==='request_screenshot'){const g=gui.status();result=g.active&&(g.active.owner!==ai||g.pending||g.active.phase!=='menu')?{error:'GUI busy or owned by another AI'}:vision.request(ai,g.active?'gui':'hud')}
  else if(name==='get_screenshot'){
    if(typeof args.id!=='string'||args.id.length>80)return fail(-32602,'Invalid capture ID');
    result=vision.get(ai,args.id);
-   if(result.status==='ready')return reply({content:[{type:'image',data:result.data,mimeType:result.mimeType},{type:'text',text:JSON.stringify({width:result.width,height:result.height})}]});
+   if(result.status==='ready'){if(result.scope==='gui'&&!gui.noteImage(ai,args.id))return reply({isError:true,content:[{type:'text',text:'GUI changed; request a fresh screenshot'}]});return reply({content:[{type:'image',data:result.data,mimeType:result.mimeType},{type:'text',text:JSON.stringify({width:result.width,height:result.height,scope:result.scope,captureId:args.id})}]})}
  }
  else return fail(-32602,'Unknown tool');
  return reply({content:[{type:'text',text:JSON.stringify(result)}],...(result.error?{isError:true}:{})});}
