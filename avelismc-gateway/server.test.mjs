@@ -36,10 +36,37 @@ test('HTTP authentication and MCP discovery',async()=>{
  assert.equal((await post('/mcp',ai,{}, {origin:'https://evil.example'})).status,403);
  assert.equal((await post('/device/poll',ai,{session:'a',ready:true})).status,401);
  const discovery=await post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'});
- assert.equal((await discovery.json()).result.tools.length,2);
+ assert.equal((await discovery.json()).result.tools.length,5);
  assert.equal((await post('/device/poll',device,{session:'a',ready:true})).status,200);
  const action=await post('/mcp',ai,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'move_player',arguments:{direction:'forward',durationMs:200}}});
  assert.equal(JSON.parse((await action.json()).result.content[0].text).status,'queued');
  assert.ok((await (await post('/device/poll',device,{session:'a',ready:true})).json()).action);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
 });
+
+function movementTests(factory) {
+ const check=(x,msg)=>{if(!x)throw Error(msg)};
+ let time=1000,n=0;const s=factory(()=>time,()=>`m${++n}`);
+ check(typeof s.setMovement==="function","continuous movement is missing");
+ check(!!s.setMovement("Claude",["forward"]).error,"offline rejected");
+ s.poll({session:"a",ready:true});check(!!s.setMovement("Claude",["forward","back"]).error,"opposite directions rejected");
+ check(!!s.setMovement("Claude",["sprint","sneak"]).error,"opposite modifiers rejected");
+ const a=s.setMovement("Claude",["forward","right","jump","sprint"],{dx:80,dy:-10});
+ check(a.status==="active_requested","combined movement accepted");
+ let p=s.poll({session:"a",ready:true});check(p.movement.id===a.id&&p.movement.keys.length===4,"hold delivered");
+ check(!!s.setMovement("GPT",["left"]).error,"single owner");
+ check(!!s.enqueue("Claude","forward",100).error,"legacy action conflict");
+ for(let i=0;i<120;i++){time+=450;s.poll({session:"a",ready:true, movementAck:{id:a.id,ok:true,message:"dispatched"}})}
+ check(s.status().movement.id===a.id,"movement persists beyond 800ms");
+ check(s.status().movementAck.ok,"ack exposed");
+ check(s.renewMovement("Claude").status==="renewed","lease renewed");
+ time+=500;const b=s.setMovement("Claude",["left","sneak"]);check(b.id!==a.id,"change direction");
+ check(s.poll({session:"a",ready:true}).movement.keys.includes("sneak"),"new state");
+ s.stopMovement();check(s.poll({session:"a",ready:true}).movement===null,"remote stop");
+ s.setMovement("GPT",["forward"]);s.poll({session:"a",ready:false});check(!s.status().movement,"manual stop");
+ s.poll({session:"a",ready:true});s.setMovement("Claude",["forward"]);time+=5001;check(!s.status().movement,"device loss");
+ s.poll({session:"a",ready:true});s.setMovement("Claude",["forward"]);s.poll({session:"b",ready:true});check(!s.status().movement,"session change");
+ s.setMovement("Claude",["forward"]);for(let i=0;i<123;i++){time+=500;s.poll({session:"b",ready:true})};check(!s.status().movement,"idle lease expires");
+ check(!!s.setMovement("Claude",["forward"],{dx:999999,dy:0}).error,"invalid look rejected");
+}
+test('continuous control lifecycle, validation, handoff and expiry',()=>movementTests(createState));

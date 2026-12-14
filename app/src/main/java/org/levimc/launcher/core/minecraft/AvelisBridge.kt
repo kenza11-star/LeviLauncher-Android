@@ -23,6 +23,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.levimc.launcher.preloader.PreloaderInput
+import org.levimc.launcher.core.mods.inbuilt.nativemod.PojavControlsMod
+import org.levimc.pojavcontrols.PojavControls
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -39,6 +41,13 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     @Volatile private var armed = false
     @Volatile private var ready = false
     private var held: Int? = null
+    private val continuousKeys = linkedSetOf<Int>()
+    private var continuousId: String? = null
+    private var continuousAck: JSONObject? = null
+    private var continuousDeadline = 0L
+    private var nativeContinuous = false
+    @Volatile private var lastRelayResponse = 0L
+    @Volatile private var remoteAck: JSONObject? = null
     private var heldSince = 0L
     private var completion: CompletableFuture<JSONObject>? = null
     private var currentAction: String? = null
@@ -48,6 +57,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         override fun run() {
             ready = canControl()
             if (!ready && held != null) release(false, "Game lost focus or opened menu")
+            if (continuousId != null && (!ready || SystemClock.elapsedRealtime() >= continuousDeadline ||
+                        SystemClock.elapsedRealtime() - lastRelayResponse > 2500L)) {
+                pauseControl()
+            }
             if (running) ui.postDelayed(this, 150)
         }
     }
@@ -81,7 +94,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         }
         val endpoint = EditText(activity).apply { hint = "https://your-gateway.example"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
         val token = EditText(activity).apply { hint = "Device pairing token"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-        val consent = CheckBox(activity).apply { text = "I am in my private world and allow short AI movement inputs." }
+        val consent = CheckBox(activity).apply { text = "I am in my private world and allow AI movement and camera control." }
         content.addView(endpoint); content.addView(token); content.addView(consent)
         val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(content)
             .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create()
@@ -106,17 +119,20 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         stop()
         val epoch = ++generation
         val session = UUID.randomUUID().toString()
+        lastRelayResponse = 0L
+        remoteAck = null
         running = true
         armed = allow
         label?.text = "AI LINK  ·  Connecting"
         ui.post(heartbeat)
         loop = Thread({
             var ack: JSONObject? = null
-            var delay = 900L
+            var delay = 350L
             while (running && generation == epoch && !Thread.currentThread().isInterrupted) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready)
                     ack?.let { data.put("ack",it) }
+                    remoteAck?.let { data.put("movementAck",it) }
                     val request = Request.Builder().url(origin + "/device/poll")
                         .header("Authorization","Bearer " + secret)
                         .post(data.toString().toRequestBody("application/json".toMediaType())).build()
@@ -124,8 +140,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                         if (!it.isSuccessful) throw java.io.IOException("Gateway HTTP " + it.code)
                         JSONObject(it.body?.string() ?: throw java.io.IOException("Empty response"))
                     }
+                    if (generation != epoch || !running) break
+                    lastRelayResponse = SystemClock.elapsedRealtime()
                     ack = null
-                    delay = 900L
+                    delay = 350L
                     val clients = response.optJSONArray("clients")
                     val names = (0 until minOf(clients?.length() ?: 0,3)).map { clients!!.optString(it).take(24) }
                     ui.post {
@@ -134,7 +152,15 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 val icon = when { name.contains("claude",true) -> "◈"; name.contains("gpt",true) || name.contains("chatgpt",true) -> "◎"; name.contains("codex",true) -> "⌘"; name.contains("gemini",true) -> "✦"; else -> "◇" }
                                 icon + " " + name
                             }
-                            label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) + (if (armed) "  ·  AI enabled" else "  ·  Manual") + "\nTap to disconnect"
+                            val move = response.optJSONObject("movement")
+                            applyContinuous(move)
+                            val activityText = if (continuousId != null && move != null)
+                                " · " + move.optJSONArray("keys")?.let { arr ->
+                                    (0 until arr.length()).joinToString("+") { arr.optString(it) }
+                                }.orEmpty()
+                            else if (armed) "  ·  AI enabled" else "  ·  Manual"
+                            label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
+                                activityText + "\nTap to disconnect"
                         }
                     }
                     val action = response.optJSONObject("action")
@@ -165,6 +191,105 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private fun canControl(): Boolean = running && armed && activity.hasWindowFocus() &&
         !activity.isFinishing && !activity.isDestroyed && PreloaderInput.isHudScreenOpen() &&
         !PreloaderInput.isShowingMenu() && !PreloaderInput.isPauseMenuOpen()
+    private fun movementCode(name: String): Int? = when (name) {
+        "forward" -> KeyEvent.KEYCODE_W
+        "back" -> KeyEvent.KEYCODE_S
+        "left" -> KeyEvent.KEYCODE_A
+        "right" -> KeyEvent.KEYCODE_D
+        "jump" -> KeyEvent.KEYCODE_SPACE
+        "sprint" -> KeyEvent.KEYCODE_CTRL_LEFT
+        "sneak" -> KeyEvent.KEYCODE_SHIFT_LEFT
+        else -> null
+    }
+
+    private fun sendContinuousKey(code: Int, down: Boolean) {
+        if (nativeContinuous) {
+            val bedrock = org.levimc.pojavcontrols.KeyMapper.toBedrock(
+                org.levimc.pojavcontrols.KeyMapper.fromAndroidKeyCode(code))
+            check(bedrock != 0)
+            activity.pojavSendKey(bedrock, down)
+        } else {
+            sendKey(code, down)
+        }
+    }
+
+    private fun clearContinuous() {
+        continuousKeys.toList().asReversed().forEach { code ->
+            try { sendContinuousKey(code, false) } catch (_: Exception) {} catch (_: LinkageError) {}
+        }
+        continuousKeys.clear()
+        continuousId = null
+        continuousDeadline = 0L
+        continuousAck = null
+        nativeContinuous = false
+    }
+
+    private fun applyContinuous(move: JSONObject?) {
+        if (move == null) { clearContinuous(); return }
+        val id = move.optString("id")
+        if (!canControl() || held != null || id.isBlank()) {
+            clearContinuous()
+            remoteAck = result(id, false, "Local game not ready")
+            return
+        }
+        val lease = move.optLong("leaseRemainingMs", 0L).coerceIn(0L, 60000L)
+        if (lease <= 0 || SystemClock.elapsedRealtime() - lastRelayResponse > 2500L) {
+            clearContinuous()
+            remoteAck = result(id, false, "Movement lease or connection expired")
+            return
+        }
+        continuousDeadline = lastRelayResponse + lease
+        if (continuousId == id) { remoteAck = continuousAck; return }
+        val keys = move.optJSONArray("keys")
+        val target = linkedSetOf<Int>()
+        if (keys == null || keys.length() > 7) {
+            clearContinuous(); remoteAck = result(id, false, "Invalid keys"); return
+        }
+        for (i in 0 until keys.length()) {
+            val code = movementCode(keys.optString(i))
+            if (code == null || !target.add(code)) {
+                clearContinuous(); remoteAck = result(id, false, "Invalid key"); return
+            }
+        }
+        val look = move.optJSONObject("look")
+        try {
+            val useNative = PojavControls.isEnabled() && PojavControlsMod.initialize()
+            if (look != null && !useNative) {
+                clearContinuous()
+                remoteAck = result(id, false, "Camera needs enabled Pojav Controls")
+                return
+            }
+            if (continuousKeys.isNotEmpty() && nativeContinuous != useNative) {
+                clearContinuous()
+                continuousDeadline = lastRelayResponse + lease
+            }
+            nativeContinuous = useNative
+            heldSince = SystemClock.uptimeMillis()
+            for (code in continuousKeys.toList().asReversed()) {
+                if (code !in target) {
+                    sendContinuousKey(code, false)
+                    continuousKeys.remove(code)
+                }
+            }
+            for (code in target) {
+                if (continuousKeys.add(code)) sendContinuousKey(code, true)
+            }
+            if (look != null) {
+                val dx = look.optDouble("dx", Double.NaN)
+                val dy = look.optDouble("dy", Double.NaN)
+                check(dx.isFinite() && dy.isFinite() && kotlin.math.abs(dx) <= 1200 && kotlin.math.abs(dy) <= 1200)
+                activity.pojavSendLookDelta(dx.toFloat(), dy.toFloat())
+            }
+            continuousId = id
+            continuousAck = result(id, true, "Held input dispatched; world position not verified")
+            remoteAck = continuousAck
+        } catch (_: Exception) {
+            clearContinuous(); remoteAck = result(id, false, "Continuous input failed")
+        } catch (_: LinkageError) {
+            clearContinuous(); remoteAck = result(id, false, "Native input unsupported")
+        }
+    }
+
     private fun execute(epoch: Int, action: JSONObject, future: CompletableFuture<JSONObject>) {
         if (future.isCancelled) return
         val id = action.optString("id")
@@ -174,7 +299,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             "jump" -> KeyEvent.KEYCODE_SPACE; else -> null
         }
         val duration = action.optInt("durationMs",0)
-        if (epoch != generation || !canControl() || held != null || code == null || duration !in 80..800) {
+        if (epoch != generation || !canControl() || held != null || continuousId != null || code == null || duration !in 80..800) {
             future.complete(result(id,false,"Local game not ready or invalid input")); return
         }
         currentAction = id; completion = future; held = code; heldSince = SystemClock.uptimeMillis()
@@ -201,6 +326,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     fun pauseControl() {
         armed = false; ready = false
         release(false,"Manual takeover")
+        clearContinuous()
+        remoteAck = null
         if (running) label?.text = "AI LINK  ·  Manual\nTap to disconnect"
     }
     fun stop() {
@@ -208,6 +335,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         running = false; armed = false; ready = false
         ui.removeCallbacks(heartbeat)
         release(false,"Disconnected")
+        clearContinuous()
+        remoteAck = null
         loop?.interrupt(); loop = null
         http.dispatcher.cancelAll()
         label?.text = "AI LINK  ·  Offline"

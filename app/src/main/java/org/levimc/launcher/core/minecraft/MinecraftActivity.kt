@@ -326,6 +326,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (inbuiltKeyDispatchDepth == 0 && event.action == KeyEvent.ACTION_DOWN) avelisBridge.pauseControl()
         val textInputActive = isTextWidgetActive() || preloaderTextInput?.hasFocus() == true
         if (textInputActive) {
             overlayManager?.releaseKeybinds()

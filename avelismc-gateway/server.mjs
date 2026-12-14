@@ -1,20 +1,37 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
- let lastPoll=null, session=null, ready=false, pending=null, lastResult=null;
- const clients=new Map();
+ let lastPoll=null,session=null,ready=false,pending=null,lastResult=null,movement=null,movementAck=null;
+ const clients=new Map(), keysAllowed=["forward","back","left","right","jump","sprint","sneak"];
  const online=()=>lastPoll!==null&&clock()-lastPoll<5000;
- function expire(){if(pending&&clock()>=pending.expires){lastResult={id:pending.id,ok:false,message:"Expired without device acknowledgment"};pending=null}}
+ const clearMovement=()=>{movement=null;movementAck=null};
+ function expire(){
+  if(pending&&clock()>=pending.expires){lastResult={id:pending.id,ok:false,message:"Expired without device acknowledgment"};pending=null}
+  if(movement&&(!online()||clock()>=movement.expires||!ready))clearMovement();
+ }
+ function available(){return online()&&ready}
  return {
   seen(name){clients.set(name,clock());},
-  status(){expire();return {deviceOnline:online(),ready:online()&&ready,clients:[...clients].filter(([,t])=>clock()-t<30000).map(([n])=>n),pending:pending?{id:pending.id,client:pending.client,direction:pending.direction}:null,lastResult};},
-  enqueue(client,direction,durationMs){expire();if(!online()||!ready)return {error:"Device unavailable or manual control"};if(pending)return {error:"Another action is pending"};if(!["forward","back","left","right","jump"].includes(direction)||!Number.isInteger(durationMs)||durationMs<80||durationMs>800)return {error:"Invalid movement"};pending={id:id(),client,direction,durationMs,expires:clock()+4000,delivered:false};return {id:pending.id,status:"queued",message:"Not yet executed; query get_status for acknowledgment."};},
-  poll(body){expire();if(session!==body.session){if(pending)lastResult={id:pending.id,ok:false,message:"Device session changed"};pending=null;session=body.session}
+  status(){expire();return {deviceOnline:online(),ready:available(),clients:[...clients].filter(([,t])=>clock()-t<30000).map(([n])=>n),pending:pending?{id:pending.id,client:pending.client,direction:pending.direction}:null,lastResult,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,movementAck};},
+  enqueue(client,direction,durationMs){expire();if(!available())return {error:"Device unavailable or manual control"};if(pending||movement)return {error:"Another action is pending or continuous movement is active"};if(!["forward","back","left","right","jump"].includes(direction)||!Number.isInteger(durationMs)||durationMs<80||durationMs>800)return {error:"Invalid movement"};pending={id:id(),client,direction,durationMs,expires:clock()+4000,delivered:false};return {id:pending.id,status:"queued",message:"Not yet executed; query get_status for acknowledgment."};},
+  setMovement(client,keys,look=null){
+   expire();if(!available())return {error:"Device unavailable or manual control"};
+   if(pending||movement&&movement.client!==client)return {error:"Another controller owns the input"};
+   if(!Array.isArray(keys)||keys.length>7||new Set(keys).size!==keys.length||keys.some(k=>!keysAllowed.includes(k))||[["forward","back"],["left","right"],["sprint","sneak"]].some(pair=>pair.every(k=>keys.includes(k))))return {error:"Invalid movement keys"};
+   if(look!==null&&(!look||typeof look!=="object"||!Number.isFinite(look.dx)||!Number.isFinite(look.dy)||Math.abs(look.dx)>1200||Math.abs(look.dy)>1200))return {error:"Invalid camera delta"};
+   if(!keys.length&&!look){clearMovement();return {status:"stopped"}}
+   movement={id:id(),client,keys:[...keys],look:look===null?null:{dx:look.dx,dy:look.dy},expires:clock()+60000};movementAck=null;
+   return {id:movement.id,status:"active_requested",leaseMs:60000,message:"Requested input, not verified gameplay. Renew before expiry or stop."};
+  },
+  renewMovement(client){expire();if(!movement||movement.client!==client||!available())return {error:"No active movement owned by this client"};movement.expires=clock()+60000;return {id:movement.id,status:"renewed",leaseMs:60000};},
+  stopMovement(){clearMovement();if(pending){lastResult={id:pending.id,ok:false,message:"Stop requested"};pending=null}return {status:"stop_requested",message:"The device releases inputs on its next poll."};},
+  poll(body){expire();if(session!==body.session){if(pending)lastResult={id:pending.id,ok:false,message:"Device session changed"};pending=null;clearMovement();session=body.session}
    lastPoll=clock();ready=body.ready===true;
    if(pending&&pending.delivered&&body.ack?.id===pending.id){lastResult={id:pending.id,ok:body.ack.ok===true,message:String(body.ack.message??"").slice(0,160)};pending=null}
-   if(!ready&&pending){lastResult={id:pending.id,ok:false,message:"Local control disabled"};pending=null}
+   if(!ready){if(pending){lastResult={id:pending.id,ok:false,message:"Local control disabled"};pending=null}clearMovement()}
+   if(movement&&body.movementAck?.id===movement.id){movementAck={id:movement.id,ok:body.movementAck.ok===true,message:String(body.movementAck.message??"").slice(0,160)};if(!movementAck.ok){movement=null}}
    let action=null;if(pending&&!pending.delivered){pending.delivered=true;action={id:pending.id,client:pending.client,direction:pending.direction,durationMs:pending.durationMs}}
-   return {action,clients:this.status().clients};
+   return {action,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,look:movement.look,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,clients:this.status().clients};
   }
  };
 }
@@ -27,7 +44,10 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'move_player',description:'Queue a short movement input in the user-authorized private game. Check get_status for acknowledgment; it does not confirm player position.',inputSchema:{type:'object',properties:{direction:{type:'string',enum:['forward','back','left','right','jump']},durationMs:{type:'integer',minimum:80,maximum:800}},required:['direction','durationMs'],additionalProperties:false}}
+ {name:'move_player',description:'Queue a short movement input in the user-authorized private game. Check get_status for acknowledgment; it does not confirm player position.',inputSchema:{type:'object',properties:{direction:{type:'string',enum:['forward','back','left','right','jump']},durationMs:{type:'integer',minimum:80,maximum:800}},required:['direction','durationMs'],additionalProperties:false}},
+ {name:'set_movement',description:'Replace the held movement keys, optionally apply a one-time relative camera delta. Movement continues while the device is ready and the renewable 60-second lease remains valid. Camera delta uses native input units, not degrees. Default Minecraft key bindings apply.',inputSchema:{type:'object',properties:{keys:{type:'array',items:{type:'string',enum:['forward','back','left','right','jump','sprint','sneak']},uniqueItems:true,maxItems:7},look:{type:'object',properties:{dx:{type:'number',minimum:-1200,maximum:1200},dy:{type:'number',minimum:-1200,maximum:1200}},required:['dx','dy'],additionalProperties:false}},required:['keys'],additionalProperties:false}},
+ {name:'renew_movement',description:'Renew the current controller lease for 60 seconds. No total movement duration limit.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'stop_movement',description:'Request release of all AI-held movement keys and cancel queued pulse input.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
  const server=http.createServer(async(req,res)=>{
@@ -51,7 +71,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.1.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.2.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
@@ -60,6 +80,9 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  let result;
  if(name==='get_status')result=state.status();
  else if(name==='move_player')result=state.enqueue(ai,args.direction,args.durationMs);
+ else if(name==='set_movement')result=state.setMovement(ai,args.keys,args.look??null);
+ else if(name==='renew_movement')result=state.renewMovement(ai);
+ else if(name==='stop_movement')result=state.stopMovement();
  else return fail(-32602,'Unknown tool');
  return reply({content:[{type:'text',text:JSON.stringify(result)}],...(result.error?{isError:true}:{})});}
  default:return fail(-32601,'Method not found');
