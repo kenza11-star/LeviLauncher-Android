@@ -36,7 +36,7 @@ test('HTTP authentication and MCP discovery',async()=>{
  assert.equal((await post('/mcp',ai,{}, {origin:'https://evil.example'})).status,403);
  assert.equal((await post('/device/poll',ai,{session:'a',ready:true})).status,401);
  const discovery=await post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'});
- assert.equal((await discovery.json()).result.tools.length,7);
+ assert.equal((await discovery.json()).result.tools.length,9);
  assert.equal((await post('/device/poll',device,{session:'a',ready:true})).status,200);
  const action=await post('/mcp',ai,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'move_player',arguments:{direction:'forward',durationMs:200}}});
  assert.equal(JSON.parse((await action.json()).result.content[0].text).status,'queued');
@@ -70,3 +70,27 @@ function movementTests(factory) {
  check(!!s.setMovement("Claude",["forward"],{dx:999999,dy:0}).error,"invalid look rejected");
 }
 test('continuous control lifecycle, validation, handoff and expiry',()=>movementTests(createState));
+
+function actionTests(factory){
+ let time=1000,n=0;const s=factory(()=>time,()=>`a${++n}`);const assert=(x,m)=>{if(!x)throw Error(m)};
+ assert(typeof s.startSequence==="function","sequence missing");
+ const steps=[{type:"hotbar",slot:2},{type:"look",dx:15,dy:-20},{type:"mine",durationMs:2500},{type:"wait",durationMs:300},{type:"use",durationMs:100}];
+ assert(s.startSequence("GPT",steps).error,"offline rejected");
+ s.poll({session:"a",ready:true,sequenceReady:true});
+ assert(s.startSequence("GPT",[{type:"hotbar",slot:10}]).error,"invalid slot");
+ assert(s.startSequence("GPT",[{type:"command",value:"x"}]).error,"arbitrary commands rejected");
+ assert(s.startSequence("GPT",Array(33).fill({type:"wait",durationMs:50})).error,"too many steps");
+ const a=s.startSequence("GPT",steps);assert(a.status==="queued","queue accepted");
+ assert(s.setMovement("GPT",["forward"]).error,"exclusive movement");assert(s.enqueue("GPT","forward",100).error,"exclusive pulse");assert(s.startSequence("Claude",steps).error,"exclusive sequence");
+ let p=s.poll({session:"a",ready:true,sequenceReady:true});assert(p.sequence.steps.length===5,"payload");assert(p.sequence.id===a.id,"id");
+ assert(s.poll({session:"a",ready:true,sequenceReady:true}).sequence.id===a.id,"heartbeat retains active plan");
+ s.poll({session:"a",ready:true,sequenceReady:true,sequenceAck:{id:a.id,ok:true,completed:5,message:"done"}});
+ assert(s.status().lastSequence.ok&&s.status().lastSequence.completed===5,"completion ack");
+ const b=s.startSequence("GPT",steps);assert(b.id,"second job");
+ s.stopMovement();assert(s.poll({session:"a",ready:true,sequenceReady:true}).sequence===null,"remote stop");
+ const c=s.startSequence("GPT",steps);s.poll({session:"a",ready:false,sequenceReady:false});assert(!s.status().sequence,"manual cancellation");
+ s.poll({session:"a",ready:true,sequenceReady:true});s.startSequence("GPT",steps);time+=5001;assert(!s.status().sequence,"offline cancellation");
+ s.poll({session:"a",ready:true,sequenceReady:true});s.startSequence("GPT",steps);s.poll({session:"b",ready:true,sequenceReady:true});assert(!s.status().sequence,"session cancellation");
+ s.poll({session:"b",ready:true,sequenceReady:false});assert(s.startSequence("GPT",steps).error,"native unavailable");
+}
+test('sequence lifecycle and mutual exclusion',()=>actionTests(createState));

@@ -1,4 +1,4 @@
-# AvelisMC · MCP continuous movement + gameplay vision (experimental)
+# AvelisMC · MCP gameplay input, vision and action sequences (experimental)
 This branch preserves the upstream launcher and adds a foreground-only Android HUD and a single-device relay. It is not yet a finished client or a deployed ChatGPT plugin. Upstream credits and license remain unchanged.
 
 ## Run the relay
@@ -12,3 +12,6 @@ MCP tools: get_status, legacy move_player (80–800ms), set_movement, renew_move
 
 ## Verify
 Run `node --test avelismc-gateway/*.test.mjs`. Android device testing is mandatory: build the original project with its documented submodules and Gradle setup, verify gameplay input, HUD sizing, manual takeover, pause/focus loss and failure behavior. This branch has not been built or tested on a physical device by the authoring environment.
+
+## V0.4 actions and observations
+Enable the upstream Pojav Controls module for native mouse/keyboard inputs. MCP `run_actions` accepts up to 32 validated steps, 60 seconds total per plan: hotbar (1–9), look (relative native delta), move (combined keys), mine (hold primary), use (hold secondary), wait. The player must aim at the relevant block. Inputs release on manual takeover, menu/focus loss, lost heartbeat, stop or plan completion. Repeated plans have no overall duration limit. There is one active controller/plan; get_status reports acknowledged step count, not actual block changes. `get_hotbar` reads native counts only when the built-in hotbar tracker is active and observation consent is enabled. Full item identities, coordinates, obstacle mapping, automatic pathfinding and crafting GUI manipulation are not implemented. AI can use screenshot-based feedback and explicit input plans; no arbitrary commands or public server automation.

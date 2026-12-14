@@ -465,6 +465,8 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    internal fun avelisHotbarCounts(): IntArray? = overlayManager?.getAvelisHotbarCounts()
+
     override fun pojavSendKey(bedrockKeyCode: Int, down: Boolean) {
         PojavControlsMod.nativeSendKey(bedrockKeyCode, down)
     }

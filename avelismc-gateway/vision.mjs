@@ -15,11 +15,8 @@ export function createVision(clock=Date.now,id=()=>crypto.randomUUID(),isJpeg=va
   poll(body){
    expire();if(session!==body.session){job=null;session=body.session}
    lastPoll=clock();allowed=body.visionReady===true;
-   const o=body.observation;observation=o&&typeof o.hud==="boolean"&&typeof o.menu==="boolean"&&typeof o.textInput==="boolean"?{hud:o.hud,menu:o.menu,textInput:o.textInput,receivedAt:clock()}:null;
-   if(!allowed||!observation?.hud||observation.menu||observation.textInput){
-    // Old clients may send no observation. Never authorize images without explicit foreground facts.
-    if(!allowed||observation!==null){job=null;allowed=false;}
-   }
+   const o=body.observation;observation=o&&typeof o.hud==="boolean"&&typeof o.menu==="boolean"&&typeof o.textInput==="boolean"?{hud:o.hud,menu:o.menu,textInput:o.textInput,receivedAt:clock(),...(Array.isArray(o.hotbar)&&o.hotbar.length===9&&o.hotbar.every(x=>Number.isInteger(x)&&x>=0&&x<=65535)?{hotbar:[...o.hotbar]}:{})}:null;
+   if(!allowed||!observation?.hud||observation.menu||observation.textInput){job=null;allowed=false;observation=null;}
    if(!allowed)return null;
    const ack=body.visionAck;
    if(job?.sent&&!job.result&&ack?.id===job.id){

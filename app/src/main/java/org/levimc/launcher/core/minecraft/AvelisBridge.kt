@@ -18,6 +18,8 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
+import org.json.JSONArray
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.EditText
@@ -47,6 +49,11 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     @Volatile private var running = false
     @Volatile private var armed = false
     @Volatile private var ready = false
+    @Volatile private var sequenceReady = false
+    @Volatile private var sequenceAck: JSONObject? = null
+    private val actionSequence = AvelisActionSequence(activity, ui, { canControl() && PojavControls.isEnabled() && SystemClock.elapsedRealtime() - lastRelayResponse <= 2500L }, { id, ok, count, message ->
+        sequenceAck = result(id,ok,message).put("completed",count)
+    })
     @Volatile private var visionAllowed = false
     @Volatile private var visionReady = false
     @Volatile private var observation: JSONObject? = null
@@ -72,8 +79,14 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             val hud = PreloaderInput.isHudScreenOpen()
             val menu = PreloaderInput.isShowingMenu() || PreloaderInput.isPauseMenuOpen()
             val text = activity.isTextWidgetActive()
-            observation = JSONObject().put("hud", hud).put("menu", menu).put("textInput", text)
             visionReady = canSee()
+            sequenceReady = ready && PojavControls.isEnabled()
+            observation = JSONObject().put("hud", hud).put("menu", menu).put("textInput", text).also { info ->
+                if (visionReady) activity.avelisHotbarCounts()?.let { counts ->
+                    info.put("hotbar", JSONArray().also { array -> counts.forEach { array.put(it) } })
+                }
+            }
+            actionSequence.watchdog()
             if (!visionReady) { visionAck = null; captureId = null }
             if (!ready && held != null) release(false, "Game lost focus or opened menu")
             if (continuousId != null && (!ready || SystemClock.elapsedRealtime() >= continuousDeadline ||
@@ -152,6 +165,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             while (running && generation == epoch && !Thread.currentThread().isInterrupted) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
+                    data.put("sequenceReady", sequenceReady)
+                    sequenceAck?.let { data.put("sequenceAck",it) }
                     observation?.let { data.put("observation",it) }
                     val sentVision = if (visionReady) visionAck else null
                     sentVision?.let { data.put("visionAck",it) }
@@ -180,7 +195,11 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             response.optJSONObject("capture")?.let { capture(epoch,it.optString("id")) }
                             val move = response.optJSONObject("movement")
                             applyContinuous(move)
-                            val activityText = if (continuousId != null && move != null)
+                            val sequence = response.optJSONObject("sequence")
+                            actionSequence.update(sequence)
+                            if (sequence == null) sequenceAck = null
+                            val activityText = if (actionSequence.active) " · " + actionSequence.progress
+                            else if (continuousId != null && move != null)
                                 " · " + move.optJSONArray("keys")?.let { arr ->
                                     (0 until arr.length()).joinToString("+") { arr.optString(it) }
                                 }.orEmpty()
@@ -419,7 +438,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         completion = null; currentAction = null
     }
     fun pauseControl() {
-        armed = false; ready = false
+        armed = false; ready = false; sequenceReady = false
+        actionSequence.cancel("Manual takeover")
         release(false,"Manual takeover")
         clearContinuous()
         remoteAck = null
@@ -427,7 +447,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     }
     fun stop() {
         ++generation
-        running = false; armed = false; ready = false
+        running = false; armed = false; ready = false; sequenceReady = false
+        actionSequence.reset()
+        sequenceAck = null
         visionAllowed = false; visionReady = false; visionAck = null; captureId = null; observation = null
         ui.removeCallbacks(heartbeat)
         release(false,"Disconnected")

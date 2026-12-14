@@ -1,23 +1,47 @@
 import http from 'node:http';
+import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import {createVision} from './vision.mjs';
+export function normalizeSteps(steps){
+ if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
+ let total=0,out=[];
+ const keysAllowed=["forward","back","left","right","jump","sprint","sneak"];
+ for(const s of steps){
+  if(!s||typeof s!=="object"||Array.isArray(s))return null;
+  if(s.type==="hotbar"){if(!Number.isInteger(s.slot)||s.slot<1||s.slot>9)return null;out.push({type:s.type,slot:s.slot});total+=100}
+  else if(s.type==="look"){if(!Number.isFinite(s.dx)||!Number.isFinite(s.dy)||Math.abs(s.dx)>1200||Math.abs(s.dy)>1200)return null;out.push({type:s.type,dx:s.dx,dy:s.dy});total+=100}
+  else if(["move","mine","use","wait"].includes(s.type)){
+   if(!Number.isInteger(s.durationMs)||s.durationMs<50||s.durationMs>10000)return null;
+   const step={type:s.type,durationMs:s.durationMs};
+   if(s.type==="move"){
+    if(!Array.isArray(s.keys)||!s.keys.length||s.keys.length>7||new Set(s.keys).size!==s.keys.length||s.keys.some(k=>!keysAllowed.includes(k))||[["forward","back"],["left","right"],["sprint","sneak"]].some(pair=>pair.every(k=>s.keys.includes(k))))return null;
+    step.keys=[...s.keys];
+   }
+   out.push(step);total+=s.durationMs;
+  }else return null;
+  if(total>60000)return null;
+ }
+ return {steps:out,total};
+}
 export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
- let lastPoll=null,session=null,ready=false,pending=null,lastResult=null,movement=null,movementAck=null;
+ let lastPoll=null,session=null,ready=false,pending=null,lastResult=null,movement=null,movementAck=null,sequence=null,lastSequence=null,sequenceReady=false;
  const clients=new Map(), keysAllowed=["forward","back","left","right","jump","sprint","sneak"];
  const online=()=>lastPoll!==null&&clock()-lastPoll<5000;
  const clearMovement=()=>{movement=null;movementAck=null};
+ function cancelSequence(message){if(sequence){lastSequence={id:sequence.id,ok:false,message};sequence=null}}
  function expire(){
   if(pending&&clock()>=pending.expires){lastResult={id:pending.id,ok:false,message:"Expired without device acknowledgment"};pending=null}
   if(movement&&(!online()||clock()>=movement.expires||!ready))clearMovement();
+  if(sequence&&(!online()||clock()>=sequence.expires||!ready||!sequenceReady))cancelSequence("Sequence expired or device unavailable");
  }
  function available(){return online()&&ready}
  return {
   seen(name){clients.set(name,clock());},
-  status(){expire();return {deviceOnline:online(),ready:available(),clients:[...clients].filter(([,t])=>clock()-t<30000).map(([n])=>n),pending:pending?{id:pending.id,client:pending.client,direction:pending.direction}:null,lastResult,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,movementAck};},
-  enqueue(client,direction,durationMs){expire();if(!available())return {error:"Device unavailable or manual control"};if(pending||movement)return {error:"Another action is pending or continuous movement is active"};if(!["forward","back","left","right","jump"].includes(direction)||!Number.isInteger(durationMs)||durationMs<80||durationMs>800)return {error:"Invalid movement"};pending={id:id(),client,direction,durationMs,expires:clock()+4000,delivered:false};return {id:pending.id,status:"queued",message:"Not yet executed; query get_status for acknowledgment."};},
+  status(){expire();return {deviceOnline:online(),ready:available(),sequenceReady:available()&&sequenceReady,clients:[...clients].filter(([,t])=>clock()-t<30000).map(([n])=>n),pending:pending?{id:pending.id,client:pending.client,direction:pending.direction}:null,lastResult,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,movementAck,sequence:sequence?{id:sequence.id,client:sequence.client,steps:sequence.steps.length}:null,lastSequence};},
+  enqueue(client,direction,durationMs){expire();if(!available())return {error:"Device unavailable or manual control"};if(pending||movement||sequence)return {error:"Another action is active"};if(!["forward","back","left","right","jump"].includes(direction)||!Number.isInteger(durationMs)||durationMs<80||durationMs>800)return {error:"Invalid movement"};pending={id:id(),client,direction,durationMs,expires:clock()+4000,delivered:false};return {id:pending.id,status:"queued",message:"Not yet executed; query get_status for acknowledgment."};},
   setMovement(client,keys,look=null){
    expire();if(!available())return {error:"Device unavailable or manual control"};
-   if(pending||movement&&movement.client!==client)return {error:"Another controller owns the input"};
+   if(pending||sequence||movement&&movement.client!==client)return {error:"Another controller owns the input"};
    if(!Array.isArray(keys)||keys.length>7||new Set(keys).size!==keys.length||keys.some(k=>!keysAllowed.includes(k))||[["forward","back"],["left","right"],["sprint","sneak"]].some(pair=>pair.every(k=>keys.includes(k))))return {error:"Invalid movement keys"};
    if(look!==null&&(!look||typeof look!=="object"||!Number.isFinite(look.dx)||!Number.isFinite(look.dy)||Math.abs(look.dx)>1200||Math.abs(look.dy)>1200))return {error:"Invalid camera delta"};
    if(!keys.length&&!look){clearMovement();return {status:"stopped"}}
@@ -25,14 +49,17 @@ export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
    return {id:movement.id,status:"active_requested",leaseMs:60000,message:"Requested input, not verified gameplay. Renew before expiry or stop."};
   },
   renewMovement(client){expire();if(!movement||movement.client!==client||!available())return {error:"No active movement owned by this client"};movement.expires=clock()+60000;return {id:movement.id,status:"renewed",leaseMs:60000};},
-  stopMovement(){clearMovement();if(pending){lastResult={id:pending.id,ok:false,message:"Stop requested"};pending=null}return {status:"stop_requested",message:"The device releases inputs on its next poll."};},
-  poll(body){expire();if(session!==body.session){if(pending)lastResult={id:pending.id,ok:false,message:"Device session changed"};pending=null;clearMovement();session=body.session}
-   lastPoll=clock();ready=body.ready===true;
+  startSequence(client,steps){expire();if(!available()||!sequenceReady)return {error:"Game input unavailable; enable Pojav Controls and grant control"};if(pending||movement||sequence)return {error:"Another action is active"};const plan=normalizeSteps(steps);if(!plan)return {error:"Invalid sequence"};sequence={id:id(),client,steps:plan.steps,expires:clock()+plan.total+10000};lastSequence=null;return {id:sequence.id,status:"queued",steps:plan.steps.length,message:"Check get_status for input acknowledgment; world outcomes are not verified."};},
+  stopMovement(){clearMovement();cancelSequence("Stop requested");if(pending){lastResult={id:pending.id,ok:false,message:"Stop requested"};pending=null}return {status:"stop_requested",message:"The device releases inputs on its next poll."};},
+  poll(body){expire();if(session!==body.session){if(pending)lastResult={id:pending.id,ok:false,message:"Device session changed"};pending=null;clearMovement();cancelSequence("Device session changed");session=body.session}
+   lastPoll=clock();ready=body.ready===true;sequenceReady=body.sequenceReady===true;
    if(pending&&pending.delivered&&body.ack?.id===pending.id){lastResult={id:pending.id,ok:body.ack.ok===true,message:String(body.ack.message??"").slice(0,160)};pending=null}
    if(!ready){if(pending){lastResult={id:pending.id,ok:false,message:"Local control disabled"};pending=null}clearMovement()}
+   if(!ready||!sequenceReady)cancelSequence("Local control disabled");
+   if(sequence&&body.sequenceAck?.id===sequence.id){const ack=body.sequenceAck;lastSequence={id:sequence.id,ok:ack.ok===true&&ack.completed===sequence.steps.length,completed:Number.isInteger(ack.completed)?Math.max(0,Math.min(sequence.steps.length,ack.completed)):0,message:String(ack.message??"").slice(0,160)};sequence=null}
    if(movement&&body.movementAck?.id===movement.id){movementAck={id:movement.id,ok:body.movementAck.ok===true,message:String(body.movementAck.message??"").slice(0,160)};if(!movementAck.ok){movement=null}}
    let action=null;if(pending&&!pending.delivered){pending.delivered=true;action={id:pending.id,client:pending.client,direction:pending.direction,durationMs:pending.durationMs}}
-   return {action,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,look:movement.look,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,clients:this.status().clients};
+   return {action,movement:movement?{id:movement.id,client:movement.client,keys:movement.keys,look:movement.look,leaseRemainingMs:Math.max(0,movement.expires-clock())}:null,sequence:sequence?{id:sequence.id,client:sequence.client,steps:sequence.steps,remainingMs:Math.max(0,sequence.expires-clock())}:null,clients:this.status().clients};
   }
  };
 }
@@ -51,7 +78,9 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  {name:'renew_movement',description:'Renew the current controller lease for 60 seconds. No total movement duration limit.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'stop_movement',description:'Request release of all AI-held movement keys and cancel queued pulse input.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'request_screenshot',description:'Request a single JPEG of the game rendering surface when the user has enabled gameplay vision. Poll get_screenshot with the returned ID.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'get_screenshot',description:'Retrieve your requested gameplay image once. Returns pending until the device responds. No full-device screen capture.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:80}},required:['id'],additionalProperties:false}}
+ {name:'get_screenshot',description:'Retrieve your requested gameplay image once. Returns pending until the device responds. No full-device screen capture.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:80}},required:['id'],additionalProperties:false}},
+ {name:'run_actions',description:'Execute a bounded sequence in private gameplay. Native Pojav Controls required. Mine/use operate on the crosshair target, not coordinates. Use screenshots to verify outcomes. Stops on menus, manual takeover or lost connection.',inputSchema:{type:'object',properties:{steps:{type:'array',minItems:1,maxItems:32,items:{type:'object',properties:{type:{type:'string',enum:['hotbar','look','move','mine','use','wait']},slot:{type:'integer',minimum:1,maximum:9},dx:{type:'number',minimum:-1200,maximum:1200},dy:{type:'number',minimum:-1200,maximum:1200},durationMs:{type:'integer',minimum:50,maximum:10000},keys:{type:'array',items:{type:'string',enum:['forward','back','left','right','jump','sprint','sneak']}}},required:['type'],additionalProperties:false}}},required:['steps'],additionalProperties:false}},
+ {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
  const server=http.createServer(async(req,res)=>{
@@ -65,7 +94,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  if(req.method!=='POST'){res.setHeader('Allow','POST');return send(405);}
  if(!String(req.headers['content-type']??'').startsWith('application/json'))return send(415,{error:'JSON required'});
  if(req.url==='/mcp'&&req.headers['mcp-protocol-version']&&!versions.includes(req.headers['mcp-protocol-version']))return send(400,{error:'Unsupported protocol version'});
- let body='',size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}body+=chunk.toString('utf8')}
+ const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}chunks.push(chunk)}const body=Buffer.concat(chunks).toString('utf8');
  let m;try{m=JSON.parse(body)}catch{return send(400,{error:'Invalid JSON'})}
  if(!m||typeof m!=='object'||Array.isArray(m))return send(400,{error:'Object required'});
  if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;return send(200,{...state.poll(m),capture:vision.poll({...m,visionReady})})}
@@ -75,7 +104,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.3.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.4.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
@@ -87,6 +116,8 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  else if(name==='set_movement')result=state.setMovement(ai,args.keys,args.look??null);
  else if(name==='renew_movement')result=state.renewMovement(ai);
  else if(name==='stop_movement')result=state.stopMovement();
+ else if(name==='run_actions')result=state.startSequence(ai,args.steps);
+ else if(name==='get_hotbar'){const v=vision.status();result=v.visionReady&&v.observation?.hotbar?{counts:v.observation.hotbar,receivedAt:v.observation.receivedAt}:{error:'Hotbar tracking or gameplay observation unavailable'}}
  else if(name==='request_screenshot')result=vision.request(ai);
  else if(name==='get_screenshot'){
    if(typeof args.id!=='string'||args.id.length>80)return fail(-32602,'Invalid capture ID');
@@ -101,6 +132,6 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  });
  server.requestTimeout=10000;server.headersTimeout=5000;return {server,start:()=>server.listen(port,host)};
 }
-if(process.argv[1]&&import.meta.url===new URL('file:'+process.argv[1]).href){
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const config=createGateway({deviceToken:process.env.AVELIS_DEVICE_TOKEN,aiTokens:JSON.parse(process.env.AVELIS_AI_TOKENS||'{}'),host:process.env.HOST||'127.0.0.1',port:Number(process.env.PORT||8787)});config.start();
 }
