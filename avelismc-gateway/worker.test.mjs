@@ -40,3 +40,33 @@ test('universal token alone supports MCP, not device control',async()=>{
  const universal={AVELIS_DEVICE_TOKEN:device,AVELIS_MCP_TOKEN:ai};
  try{const obj=new AvelisGateway(ctx,universal);const health=await worker.fetch(new Request('https://test.example/health'),universal);assert.equal((await health.json()).configured,true);const list=await obj.fetch(post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'}));assert.equal((await list.json()).result.tools.length,42);assert.equal((await obj.fetch(post('/mcp',device,{}))).status,401);assert.equal((await obj.fetch(post('/device/poll',ai,{session:'test',ready:true}))).status,401);assert.equal((await obj.fetch(post('/mcp','wrong',{}))).status,401);assert.equal((await (await worker.fetch(new Request('https://test.example/health'),{...universal,AVELIS_MCP_TOKEN:device})).json()).configured,false)}finally{db.close()}
 });
+
+test('explicit no-auth mode: anonymous gameplay tools, private data protected, device authentication retained',async()=>{
+ const db=new DatabaseSync(':memory:');
+ const ctx={storage:{sql:{exec(sql,...args){const p=db.prepare(sql);return sql.startsWith('SELECT')?p.all(...args):(p.run(...args),[])}}}};
+ const open={AVELIS_DEVICE_TOKEN:device,AVELIS_MCP_TOKEN:ai,AVELIS_NO_AUTH:'true'};
+ const anon=(path,data,headers={})=>new Request('https://test.example'+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)});
+ const list={jsonrpc:'2.0',id:1,method:'tools/list'};
+ const call=(name,args={})=>({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}});
+ try{
+  const obj=new AvelisGateway(ctx,open);
+  const bound={...open,AVELIS_GATEWAY:{idFromName:name=>name,get:()=>obj}};
+  const edge=req=>worker.fetch(req,bound);
+  const names=(await (await edge(anon('/mcp',list))).json()).result.tools.map(x=>x.name);
+  assert.equal(names.length,25);
+  assert.ok(names.includes('move_player'));assert.ok(names.includes('get_world_state'));assert.ok(!names.includes('get_screenshot'));
+  for(const name of ['request_screenshot','get_screenshot','list_memory','save_memory','list_tasks','gui_click','get_checkpoints']){
+   assert.equal((await (await edge(anon('/mcp',call(name)))).json()).error.code,-32602);
+  }
+  assert.equal((await edge(anon('/device/poll',{session:'one',ready:true}))).status,401);
+  assert.equal((await edge(anon('/mcp',list,{Authorization:'Bearer wrong'}))).status,401);
+  const off=await result(await edge(anon('/mcp',call('move_player',{direction:'forward',durationMs:100}))));assert.notEqual(off.status,'queued');
+  await obj.fetch(post('/device/poll',device,{session:'one',ready:true}));
+  assert.equal((await result(await edge(anon('/mcp',call('move_player',{direction:'forward',durationMs:100}))))).status,'queued');
+  assert.equal((await (await obj.fetch(post('/mcp',ai,list))).json()).result.tools.length,42);
+  assert.equal((await (await edge(anon('/mcp',call('get_capabilities')))).json()).result.content[0].type,'text');
+  const publicHealth=await worker.fetch(new Request('https://test.example/health'),{AVELIS_DEVICE_TOKEN:device,AVELIS_NO_AUTH:'true'});
+  assert.equal((await publicHealth.json()).configured,true);
+  assert.equal((await worker.fetch(anon('/mcp',list),{...bound,AVELIS_NO_AUTH:'false'})).status,401);
+ }finally{db.close()}
+});

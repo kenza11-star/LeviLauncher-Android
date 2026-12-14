@@ -70,15 +70,15 @@ export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
  };
 }
 
-export function credentials({deviceToken,aiTokens={},mcpToken}){
+export function credentials({deviceToken,aiTokens={},mcpToken,allowAnonymous=false}){
  if(typeof deviceToken!=='string'||deviceToken.length<32||!aiTokens||typeof aiTokens!=='object'||Array.isArray(aiTokens))throw Error('Set device token and MCP credentials');
  const entries=Object.entries(aiTokens);
  if(mcpToken!==undefined){if(Object.hasOwn(aiTokens,'Universal'))throw Error('Universal is reserved');entries.push(['Universal',mcpToken])}
- if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use distinct tokens of at least 32 characters and short AI names');
+ if((!allowAnonymous&&!entries.length)||entries.length>12||entries.some(([name,token])=>name==='Anonymous'||!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use distinct tokens of at least 32 characters and short AI names');
  return entries;
 }
-export function createGatewayCore({deviceToken,aiTokens,mcpToken,storage={},persistent=false}){
- const entries=credentials({deviceToken,aiTokens,mcpToken});
+export function createGatewayCore({deviceToken,aiTokens,mcpToken,allowAnonymous=false,storage={},persistent=false}){
+ const entries=credentials({deviceToken,aiTokens,mcpToken,allowAnonymous});
  const state=createState();
  const vision=createVision();
  const frames=createFrameCache(validate);
@@ -146,7 +146,10 @@ export function createGatewayCore({deviceToken,aiTokens,mcpToken,storage={},pers
 {"name":"get_capabilities","description":"Compact version, tool count and schema fingerprint for client-side cache","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
+ const publicTools=tools.filter(t=>new Set(["get_status","get_capabilities","move_player","set_movement","renew_movement","stop_movement","run_actions","get_world_state","get_inventory","get_hotbar","plan_navigation","navigate_to","plan_crafting","survival_next_goal","plan_recipe_chain","plan_shelter","start_survival","stop_survival","get_survival_status","inspect_blueprint","start_build","get_build_status","stop_build","begin_inventory_check","verify_inventory_change"]).has(t.name));
+ const publicNames=new Set(publicTools.map(t=>t.name));
  const schemaHash=crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex');
+ const publicHash=crypto.createHash('sha256').update(JSON.stringify(publicTools)).digest('hex');
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
  function sweep(){
   if(state.status().deviceOnline)return;
@@ -159,7 +162,8 @@ export function createGatewayCore({deviceToken,aiTokens,mcpToken,storage={},pers
    if(request.headers.has('origin'))return send(403,{error:'Browser origins are not supported'});
    if(!['/mcp','/device/poll'].includes(pathname)||url.search)return send(404,{error:'Not found'});
    const token=String(request.headers.get('authorization')??'').replace(/^Bearer /,'');
-   const ai=entries.find(([,secret])=>equal(token,secret))?.[0];
+   const anonymous=allowAnonymous&&pathname==='/mcp'&&!request.headers.has('authorization');
+   const ai=anonymous?'Anonymous':entries.find(([,secret])=>equal(token,secret))?.[0];
    if(pathname==='/mcp'&&!ai||pathname==='/device/poll'&&!equal(token,deviceToken))return send(401,{error:'Unauthorized'});
    if(request.method!=='POST')return send(405,undefined,{'Allow':'POST'});
    if(!String(request.headers.get('content-type')??'').startsWith('application/json'))return send(415,{error:'JSON required'});
@@ -195,15 +199,17 @@ export function createGatewayCore({deviceToken,aiTokens,mcpToken,storage={},pers
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.16.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.17.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
- case 'tools/list':return reply({tools});
+ case 'tools/list':return reply({tools:anonymous?publicTools:tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
+ if(anonymous&&!publicNames.has(name))return fail(-32602,'Tool requires authenticated access or is unavailable');
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status(),ledger:{persistent:persistent,error:ledgerError}};
- else if(name==='get_capabilities')result={version:'0.16.0',toolCount:tools.length,schemaHash,persistence:persistent};
+ if(name==='get_status'&&anonymous){const s=state.status();result={deviceOnline:s.deviceOnline,ready:s.ready,worldTelemetryReady:!!currentWorld(),mode:'anonymous'}}
+ else if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status(),ledger:{persistent:persistent,error:ledgerError}};
+ else if(name==='get_capabilities')result={version:'0.17.0',toolCount:anonymous?publicTools.length:tools.length,schemaHash:anonymous?publicHash:schemaHash,persistence:persistent};
  else if(name==='queue_task')result=ledger.add(ai,args.title);
  else if(name==='list_tasks')result={tasks:ledger.list()};
  else if(name==='claim_task')result=ledger.claim(ai,args.id,state.status().ready&&!!currentWorld());

@@ -21,5 +21,8 @@
         "AvelisGateway"
       ]
     }
-  ]
+  ],
+  "vars": {
+    "AVELIS_NO_AUTH": "true"
+  }
 }

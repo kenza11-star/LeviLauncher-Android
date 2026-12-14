@@ -4,8 +4,8 @@ import {pathToFileURL} from 'node:url';
 import {createGatewayCore} from './gateway-core.mjs';
 import {fileStorage} from './persistence.mjs';
 export {createState,normalizeSteps} from './gateway-core.mjs';
-export function createGateway({deviceToken,aiTokens,mcpToken,host='127.0.0.1',port=8787,stateFile}){
- const core=createGatewayCore({deviceToken,aiTokens,mcpToken,storage:fileStorage(stateFile),persistent:!!stateFile});
+export function createGateway({deviceToken,aiTokens,mcpToken,allowAnonymous=false,host='127.0.0.1',port=8787,stateFile}){
+ const core=createGatewayCore({deviceToken,aiTokens,mcpToken,allowAnonymous,storage:fileStorage(stateFile),persistent:!!stateFile});
  const server=http.createServer(async(req,res)=>{
   try{
    const headers=new Headers();for(const [key,value] of Object.entries(req.headers)){if(value!==undefined)headers.set(key,Array.isArray(value)?value.join(', '):value)}
@@ -18,5 +18,5 @@ export function createGateway({deviceToken,aiTokens,mcpToken,host='127.0.0.1',po
  server.requestTimeout=10000;server.headersTimeout=5000;return {server,start:()=>server.listen(port,host)};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- createGateway({deviceToken:process.env.AVELIS_DEVICE_TOKEN,aiTokens:JSON.parse(process.env.AVELIS_AI_TOKENS||'{}'),mcpToken:process.env.AVELIS_MCP_TOKEN,host:process.env.HOST||'127.0.0.1',port:Number(process.env.PORT||8787),stateFile:process.env.AVELIS_STATE_FILE}).start();
+ createGateway({deviceToken:process.env.AVELIS_DEVICE_TOKEN,aiTokens:JSON.parse(process.env.AVELIS_AI_TOKENS||'{}'),mcpToken:process.env.AVELIS_MCP_TOKEN,allowAnonymous:process.env.AVELIS_NO_AUTH==='true',host:process.env.HOST||'127.0.0.1',port:Number(process.env.PORT||8787),stateFile:process.env.AVELIS_STATE_FILE}).start();
 }
