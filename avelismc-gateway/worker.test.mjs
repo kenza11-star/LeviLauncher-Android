@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {AvelisGateway,sqlStorage} from './worker.mjs';
+import worker from './worker.mjs';
+const device='d'.repeat(40),ai='a'.repeat(40),env={AVELIS_DEVICE_TOKEN:device,AVELIS_AI_TOKENS:JSON.stringify({GPT:ai})};
+const post=(path,token,data)=>new Request('https://test.example'+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(data)});
+const rpc=(name,args={})=>post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
+const result=async r=>JSON.parse((await r.json()).result.content[0].text);
+test('Cloudflare adapter: SQLite persistence, auth, 42 tools, no input replay after restart',async()=>{
+ const db=new DatabaseSync(':memory:');
+ const ctx={storage:{sql:{exec(sql,...args){const p=db.prepare(sql);return sql.startsWith('SELECT')?p.all(...args):(p.run(...args),[])}}}};
+ try{
+  let object=new AvelisGateway(ctx,env);
+  assert.equal((await object.fetch(post('/mcp','wrong',{}))).status,401);
+  assert.equal((await object.fetch(post('/device/poll',ai,{session:'one',ready:true}))).status,401);
+  const list=await object.fetch(post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'}));assert.equal((await list.json()).result.tools.length,42);
+  assert.equal((await result(await object.fetch(rpc('save_memory',{key:'home',value:'River'})))).value,'River');
+  await object.fetch(post('/device/poll',device,{session:'one',ready:true}));
+  assert.equal((await result(await object.fetch(rpc('move_player',{direction:'forward',durationMs:100})))).status,'queued');
+  object=new AvelisGateway(ctx,env);
+  assert.equal((await result(await object.fetch(rpc('list_memory')))).notes[0].value,'River');
+  assert.equal((await result(await object.fetch(rpc('get_status')))).deviceOnline,false);
+  const poll=await object.fetch(post('/device/poll',device,{session:'one',ready:true}));assert.equal((await poll.json()).action,null);
+  assert.equal((await object.fetch(post('/mcp',ai,{x:'x'.repeat(17000)}))).status,413);
+ }finally{db.close()}
+});
+test('edge health, missing configuration and binding dispatch',async()=>{
+ assert.equal((await worker.fetch(new Request('https://test.example/health'),{})).status,200);
+ assert.equal((await worker.fetch(post('/mcp',ai,{}),{})).status,503);
+ const bound={...env,AVELIS_GATEWAY:{idFromName:name=>name,get:id=>({fetch:async()=>Response.json({id})})}};
+ assert.equal((await (await worker.fetch(post('/mcp',ai,{}),bound)).json()).id,'single-device-v1');
+});

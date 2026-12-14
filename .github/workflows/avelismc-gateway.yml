@@ -16,3 +16,6 @@ jobs:
         with:
           node-version: '22'
       - run: node --test avelismc-gateway/*.test.mjs
+      - name: Bundle Cloudflare Worker (no deployment)
+        working-directory: avelismc-gateway
+        run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/avelismc-worker

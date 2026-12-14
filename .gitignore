@@ -102,3 +102,7 @@ commit_msg.txt
 # AvelisMC local ledger
 /avelismc-gateway/state.json
 /avelismc-gateway/state.json.*.tmp
+
+/avelismc-gateway/.wrangler/
+/avelismc-gateway/.dev.vars*
+/avelismc-gateway/node_modules/
