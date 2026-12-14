@@ -129,13 +129,38 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         }).also { it.attach(root) }
     }
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density + .5f).toInt()
+    private fun gatewayOrigin(raw: String): String? {
+        val uri = runCatching { URI(raw.trim().trimEnd('/')) }.getOrNull() ?: return null
+        if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null ||
+            uri.query != null || uri.fragment != null || uri.port !in -1..65535 ||
+            uri.rawPath !in setOf("", "/mcp", "/device/poll")) return null
+        return "https://${uri.rawAuthority}"
+    }
+
+    private class RelayHttpException(val status: Int) : java.io.IOException("Gateway HTTP $status")
+
+    private fun relayFailureMessage(error: Exception): String = when (error) {
+        is RelayHttpException -> when (error.status) {
+            401, 403 -> "HTTP ${error.status}: check device pairing token"
+            404 -> "HTTP 404: check gateway URL"
+            429 -> "HTTP 429: gateway rate limited"
+            503 -> "HTTP 503: gateway unavailable"
+            else -> "Gateway HTTP ${error.status}"
+        }
+        is java.net.UnknownHostException -> "DNS lookup failed; check internet and URL"
+        is java.net.SocketTimeoutException -> "Gateway connection timed out"
+        is javax.net.ssl.SSLException -> "Gateway TLS connection failed"
+        is java.net.ConnectException -> "Cannot connect to gateway"
+        else -> if (error.message == "Relay response too old") "Gateway response too slow" else "Relay connection failed"
+    }
+
     private fun showSettings() {
         if (dialog?.isShowing == true) return
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
         }
-        val endpoint = EditText(activity).apply { hint = "https://your-gateway.example"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+        val endpoint = EditText(activity).apply { hint = "HTTPS gateway or MCP URL"; setText("https://avelismc.kennkouu1.workers.dev"); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
         val token = EditText(activity).apply { hint = "Device pairing token"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         val consent = CheckBox(activity).apply { text = "I am in my private world and allow AI movement and camera control." }
         val visionConsent = CheckBox(activity).apply { text = "Allow AI to request screenshots of my private Minecraft gameplay." }
@@ -149,11 +174,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         d.setOnDismissListener { if (dialog === d) dialog = null }
         d.show()
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val raw = endpoint.text.toString().trim().trimEnd('/')
-            val uri = runCatching { URI(raw) }.getOrNull()
-            if (uri == null || uri.scheme != "https" || uri.host.isNullOrEmpty() ||
-                uri.userInfo != null || uri.query != null || uri.fragment != null || !uri.path.isNullOrEmpty()) {
-                endpoint.error = "Enter an HTTPS gateway origin only"; return@setOnClickListener
+            val raw = gatewayOrigin(endpoint.text.toString())
+            if (raw == null) {
+                endpoint.error = "Enter an HTTPS gateway or /mcp URL"; return@setOnClickListener
             }
             val secret = token.text.toString().trim()
             if (secret.length < 32) { token.error = "Use a token of at least 32 characters"; return@setOnClickListener }
@@ -209,7 +232,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                         .header("Authorization","Bearer " + secret)
                         .post(payload.toRequestBody("application/json".toMediaType())).build()
                     val response = http.newCall(request).execute().use {
-                        if (!it.isSuccessful) throw java.io.IOException("Gateway HTTP " + it.code)
+                        if (!it.isSuccessful) throw RelayHttpException(it.code)
                         val body=it.body ?: throw java.io.IOException("Empty response")
                         val source=body.source()
                         if(source.request(131073L))throw java.io.IOException("Relay response too large")
@@ -274,8 +297,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             }
                     }
                 } catch (_: InterruptedException) { break }
-                catch (_: Exception) {
+                catch (error: Exception) {
                     acceptedWorldTime=null
+                    val reason = relayFailureMessage(error)
+                    android.util.Log.w("AvelisMC", reason)
                     ui.post {
                         if (generation == epoch && running) {
                             pauseControl()
@@ -284,7 +309,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             visionReady = false
                             visionAck = null
                             captureId = null
-                            hud?.state("RECONNECT",true,"Control revoked; reconnect to arm")
+                            hud?.state("RECONNECT",true,reason + "; reconnect to arm")
                         }
                     }
                     delay = minOf(delay * 2,8000L)
