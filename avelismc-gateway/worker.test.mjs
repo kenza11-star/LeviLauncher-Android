@@ -31,3 +31,12 @@ test('edge health, missing configuration and binding dispatch',async()=>{
  const bound={...env,AVELIS_GATEWAY:{idFromName:name=>name,get:id=>({fetch:async()=>Response.json({id})})}};
  assert.equal((await (await worker.fetch(post('/mcp',ai,{}),bound)).json()).id,'single-device-v1');
 });
+
+import {credentials} from './gateway-core.mjs';
+function authChecks(fn){const d='d'.repeat(40),m='m'.repeat(40),a='a'.repeat(40);const ck=(x,msg)=>{if(!x)throw Error(msg)};ck(fn({deviceToken:d,mcpToken:m})[0][0]==='Universal','universal only');ck(fn({deviceToken:d,aiTokens:{GPT:a}})[0][0]==='GPT','legacy');ck(fn({deviceToken:d,aiTokens:{GPT:a},mcpToken:m}).length===2,'both');for(const p of [{deviceToken:d},{deviceToken:d,mcpToken:d},{deviceToken:d,mcpToken:'short'},{deviceToken:d,aiTokens:{GPT:m},mcpToken:m},{deviceToken:d,aiTokens:{Universal:a},mcpToken:m}]){let rejected=false;try{fn(p)}catch{rejected=true}ck(rejected,'invalid credentials rejected')}}
+test('universal token credential validation',()=>authChecks(credentials));
+test('universal token alone supports MCP, not device control',async()=>{
+ const db=new DatabaseSync(':memory:');const ctx={storage:{sql:{exec(sql,...args){const p=db.prepare(sql);return sql.startsWith('SELECT')?p.all(...args):(p.run(...args),[])}}}};
+ const universal={AVELIS_DEVICE_TOKEN:device,AVELIS_MCP_TOKEN:ai};
+ try{const obj=new AvelisGateway(ctx,universal);const health=await worker.fetch(new Request('https://test.example/health'),universal);assert.equal((await health.json()).configured,true);const list=await obj.fetch(post('/mcp',ai,{jsonrpc:'2.0',id:1,method:'tools/list'}));assert.equal((await list.json()).result.tools.length,42);assert.equal((await obj.fetch(post('/mcp',device,{}))).status,401);assert.equal((await obj.fetch(post('/device/poll',ai,{session:'test',ready:true}))).status,401);assert.equal((await obj.fetch(post('/mcp','wrong',{}))).status,401);assert.equal((await (await worker.fetch(new Request('https://test.example/health'),{...universal,AVELIS_MCP_TOKEN:device})).json()).configured,false)}finally{db.close()}
+});

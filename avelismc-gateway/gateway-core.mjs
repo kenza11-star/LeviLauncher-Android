@@ -70,10 +70,15 @@ export function createState(clock=Date.now,id=()=>crypto.randomUUID()){
  };
 }
 
-export function createGatewayCore({deviceToken,aiTokens,storage={},persistent=false}){
- if(typeof deviceToken!=='string'||deviceToken.length<32||!aiTokens||typeof aiTokens!=='object'||Array.isArray(aiTokens))throw Error('Set a device token and AI token map');
+export function credentials({deviceToken,aiTokens={},mcpToken}){
+ if(typeof deviceToken!=='string'||deviceToken.length<32||!aiTokens||typeof aiTokens!=='object'||Array.isArray(aiTokens))throw Error('Set device token and MCP credentials');
  const entries=Object.entries(aiTokens);
- if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use unique tokens of at least 32 characters and short AI names');
+ if(mcpToken!==undefined){if(Object.hasOwn(aiTokens,'Universal'))throw Error('Universal is reserved');entries.push(['Universal',mcpToken])}
+ if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use distinct tokens of at least 32 characters and short AI names');
+ return entries;
+}
+export function createGatewayCore({deviceToken,aiTokens,mcpToken,storage={},persistent=false}){
+ const entries=credentials({deviceToken,aiTokens,mcpToken});
  const state=createState();
  const vision=createVision();
  const frames=createFrameCache(validate);
@@ -190,7 +195,7 @@ export function createGatewayCore({deviceToken,aiTokens,storage={},persistent=fa
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.15.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.16.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
@@ -198,7 +203,7 @@ export function createGatewayCore({deviceToken,aiTokens,storage={},persistent=fa
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
  if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status(),ledger:{persistent:persistent,error:ledgerError}};
- else if(name==='get_capabilities')result={version:'0.15.0',toolCount:tools.length,schemaHash,persistence:persistent};
+ else if(name==='get_capabilities')result={version:'0.16.0',toolCount:tools.length,schemaHash,persistence:persistent};
  else if(name==='queue_task')result=ledger.add(ai,args.title);
  else if(name==='list_tasks')result={tasks:ledger.list()};
  else if(name==='claim_task')result=ledger.claim(ai,args.id,state.status().ready&&!!currentWorld());
