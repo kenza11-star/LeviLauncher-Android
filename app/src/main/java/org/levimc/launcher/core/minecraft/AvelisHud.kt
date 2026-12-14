@@ -108,6 +108,7 @@ internal class AvelisHud(
     }
     private fun formatBytes(n:Long)=if(n<1024) "$n B" else if(n<1048576) String.format(java.util.Locale.US,"%.1f KiB",n/1024.0) else String.format(java.util.Locale.US,"%.1f MiB",n/1048576.0)
     private fun renderPanel(){
+        val view=panelText ?: return
         val d=dash;val c=d?.optJSONObject("counts");val tasks=d?.optJSONArray("tasks")
         val out=StringBuilder()
         out.append("Connection: ").append(state).append("\n").append(summary).append("\n\n")
@@ -122,7 +123,8 @@ internal class AvelisHud(
         out.append("\nMEMORY & CHECKPOINTS\n")
         if(d==null)out.append("Unavailable") else out.append(d.optInt("notes")).append(" notes · ").append(d.optInt("checkpoints")).append(" checkpoints\n").append(if(persistent)"Persistent storage" else "Session RAM only").append(if(ledgerError)" · Storage error" else "")
         out.append("\n\nOpening this panel pauses control. Reconnect to grant control again.")
-        panelText?.text=out.toString()
+        val value=out.toString()
+        if(view.text.toString()!=value)view.text=value
     }
     private fun openPanel(){
         if(panel?.isShowing==true)return

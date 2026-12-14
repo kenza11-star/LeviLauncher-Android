@@ -9,7 +9,8 @@ import java.io.RandomAccessFile
 internal class AvelisWorldTelemetry(private val roots: List<File>) {
     private var last: JSONObject? = null
     private var lastScan = 0L
-    private var started = System.currentTimeMillis()
+    private val started = System.currentTimeMillis()
+    private val stamps=mutableMapOf<String,Pair<Long,Long>>()
     fun read(): JSONObject? {
         val now = System.currentTimeMillis()
         if (now-lastScan >= 700L) {
@@ -17,7 +18,10 @@ internal class AvelisWorldTelemetry(private val roots: List<File>) {
             val dirs = roots.flatMap { listOf(File(it,"games/com.mojang/logs"), File(it,"games/com.mojang/logging")) }
             val files = dirs.flatMap { dir -> dir.listFiles()?.filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.name.endsWith(".log",true) } ?: emptyList() }
                 .sortedByDescending { it.lastModified() }.take(3)
+            stamps.keys.retainAll(files.map { it.absolutePath }.toSet())
             for (file in files) {
+                val stamp=file.length() to file.lastModified()
+                if(stamps[file.absolutePath]==stamp)continue
                 try {
                     RandomAccessFile(file,"r").use { input ->
                         val length = input.length()
@@ -35,6 +39,7 @@ internal class AvelisWorldTelemetry(private val roots: List<File>) {
                             if (obj.optInt("v")==1 && t>=started && now-t in -1000L..3500L && t>=(last?.optLong("t") ?: 0L)) last=obj
                         }
                     }
+                    stamps[file.absolutePath]=stamp
                 } catch (_: Exception) {}
             }
         }

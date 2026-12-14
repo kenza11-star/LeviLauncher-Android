@@ -87,6 +87,12 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private var loop: Thread? = null
     private val heartbeat = object : Runnable {
         override fun run() {
+            if (lastRelayResponse > 0L && SystemClock.elapsedRealtime()-lastRelayResponse > 2500L && (armed || visionAllowed)) {
+                pauseControl()
+                visionAllowed=false; worldAllowed=false; guiAllowed=false; visionReady=false
+                visionAck=null; captureId=null
+                hud?.state("RECONNECT",true,"Relay timed out; reconnect to arm")
+            }
             updateGuiMode()
             ready = canControl() && guiSession == null
             val hud = PreloaderInput.isHudScreenOpen()
@@ -174,6 +180,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             var ack: JSONObject? = null
             var delay = 350L
             var bytes = 0L
+            var acceptedWorldTime: Long? = null
             while (running && generation == epoch && !Thread.currentThread().isInterrupted) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
@@ -183,7 +190,12 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     guiAck?.let { data.put("guiAck",it) }
                     val world = if (worldAllowed && visionReady && guiMode!="menu") worldReader.read() else null
                     data.put("worldTelemetryReady", world != null)
-                    world?.let { data.put("worldFrame",it) }
+                    if(world==null)acceptedWorldTime=null
+                    else {
+                        val t=world.optLong("t",-1L)
+                        if(acceptedWorldTime==t && t>0L)data.put("worldFrameRef",t)
+                        else data.put("worldFrame",world)
+                    }
                     sequenceAck?.let { data.put("sequenceAck",it) }
                     observation?.let { data.put("observation",it) }
                     val sentVision = if (visionReady) visionAck else null
@@ -198,25 +210,27 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                         .post(payload.toRequestBody("application/json".toMediaType())).build()
                     val response = http.newCall(request).execute().use {
                         if (!it.isSuccessful) throw java.io.IOException("Gateway HTTP " + it.code)
-                        val raw=it.body?.string() ?: throw java.io.IOException("Empty response")
+                        val body=it.body ?: throw java.io.IOException("Empty response")
+                        val source=body.source()
+                        if(source.request(131073L))throw java.io.IOException("Relay response too large")
+                        val raw=source.readUtf8()
                         bytes+=raw.toByteArray(Charsets.UTF_8).size.toLong()
                         JSONObject(raw)
                     }
                     if (generation != epoch || !running) break
-                    lastRelayResponse = SystemClock.elapsedRealtime()
-                    val latency = lastRelayResponse - requestStarted
+                    val arrived=SystemClock.elapsedRealtime()
+                    val latency=arrived-requestStarted
+                    if(latency>2000L)throw java.io.IOException("Relay response too old")
+                    lastRelayResponse=arrived
+                    acceptedWorldTime=response.optLong("worldAck",-1L).takeIf { it>0L && it==world?.optLong("t") }
                     val traffic=bytes
                     if (sentVision != null && visionAck === sentVision) visionAck = null
                     ack = null
-                    delay = 350L
+                    delay = response.optLong("pollAfterMs",350L).coerceIn(350L,1200L)
                     val clients = response.optJSONArray("clients")
                     val names = (0 until minOf(clients?.length() ?: 0,3)).map { clients!!.optString(it).take(24) }
                     ui.post {
-                        if (generation == epoch && running) {
-                            val icons = names.joinToString("  ") { name ->
-                                val icon = when { name.contains("claude",true) -> "◈"; name.contains("gpt",true) || name.contains("chatgpt",true) -> "◎"; name.contains("codex",true) -> "⌘"; name.contains("gemini",true) -> "✦"; else -> "◇" }
-                                icon + " " + name
-                            }
+                        if (generation == epoch && running && SystemClock.elapsedRealtime()-arrived<=2000L) {
                             val lease=response.optJSONObject("guiLease")
                             if (lease==null && guiSession!=null) clearGui()
                             response.optJSONObject("guiAction")?.let { if(lease!=null) executeGui(it,lease) }
@@ -261,6 +275,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     }
                 } catch (_: InterruptedException) { break }
                 catch (_: Exception) {
+                    acceptedWorldTime=null
                     ui.post {
                         if (generation == epoch && running) {
                             pauseControl()
@@ -452,7 +467,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private fun applyContinuous(move: JSONObject?) {
         if (move == null) { clearContinuous(); return }
         val id = move.optString("id")
-        if (!canControl() || held != null || id.isBlank()) {
+        if (!canControl() || guiSession!=null || actionSequence.active || held != null || id.isBlank()) {
             clearContinuous()
             remoteAck = result(id, false, "Local game not ready")
             return
@@ -524,7 +539,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             "jump" -> KeyEvent.KEYCODE_SPACE; else -> null
         }
         val duration = action.optInt("durationMs",0)
-        if (epoch != generation || !canControl() || held != null || continuousId != null || code == null || duration !in 80..800) {
+        if (epoch != generation || !canControl() || guiSession!=null || actionSequence.active || SystemClock.elapsedRealtime()-lastRelayResponse>2000L || held != null || continuousId != null || code == null || duration !in 80..800) {
             future.complete(result(id,false,"Local game not ready or invalid input")); return
         }
         currentAction = id; completion = future; held = code; heldSince = SystemClock.uptimeMillis()
@@ -532,7 +547,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             sendKey(code,true)
             hud?.state("AI ACTIVE",true,action.optString("client").take(24)+" · "+action.optString("direction"))
             ui.postDelayed({ if (completion === future) release(true,"Input dispatched; world position not verified") },duration.toLong())
-        } catch (_: Exception) { release(false,"Input dispatch failed") }
+        } catch (_: Exception) { release(false,"Input dispatch failed") } catch (_:LinkageError){release(false,"Native input unavailable")}
     }
     private fun sendKey(code: Int, down: Boolean) {
         activity.dispatchInbuiltKeyEvent(KeyEvent(heldSince,SystemClock.uptimeMillis(),
@@ -543,7 +558,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         JSONObject().put("id",id).put("ok",ok).put("message",message)
     private fun release(ok: Boolean, message: String) {
         var success = ok
-        try { held?.let { sendKey(it,false) } } catch (_: Exception) { success = false }
+        try { held?.let { sendKey(it,false) } } catch (_: Exception) { success = false } catch (_:LinkageError){success=false}
         held = null
         completion?.complete(result(currentAction.orEmpty(),success,if (success) message else "Input stopped or failed"))
         completion = null; currentAction = null
