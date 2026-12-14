@@ -179,6 +179,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     sentVision?.let { data.put("visionAck",it) }
                     ack?.let { data.put("ack",it) }
                     remoteAck?.let { data.put("movementAck",it) }
+                    val requestStarted = SystemClock.elapsedRealtime()
                     val request = Request.Builder().url(origin + "/device/poll")
                         .header("Authorization","Bearer " + secret)
                         .post(data.toString().toRequestBody("application/json".toMediaType())).build()
@@ -188,6 +189,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     }
                     if (generation != epoch || !running) break
                     lastRelayResponse = SystemClock.elapsedRealtime()
+                    val latency = lastRelayResponse - requestStarted
                     if (sentVision != null && visionAck === sentVision) visionAck = null
                     ack = null
                     delay = 350L
@@ -211,8 +213,15 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                     (0 until arr.length()).joinToString("+") { arr.optString(it) }
                                 }.orEmpty()
                             else if (armed) "  ·  AI enabled" else "  ·  Manual"
+                            val navigation = response.optJSONObject("navigation")
+                            val pos = world?.optJSONArray("position")
+                            val stats = if (pos != null && pos.length()==3)
+                                " · XYZ " + (0..2).joinToString(" ") { kotlin.math.floor(pos.optDouble(it)).toInt().toString() } +
+                                    " · HP " + (world?.optDouble("health") ?: 0.0).toInt()
+                            else ""
                             label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
-                                activityText + (if (visionReady) " · VISION" else "") + (if (world != null) " · WORLD" else "") + "\nTap to disconnect"
+                                " · " + latency + "ms" + activityText + (if (navigation != null) " · NAV" else "") +
+                                (if (visionReady) " · VISION" else "") + stats + "\nTap to disconnect"
                         }
                     }
                     val action = response.optJSONObject("action")
