@@ -170,6 +170,14 @@ object MinecraftRuntimePreparer {
                 } catch (error: Exception) {
                     trace.warning("AvelisMC telemetry pack unavailable",error.message ?: error.javaClass.simpleName)
                 }
+                try {
+                    for (gameData in listOf(internalGameData, externalGameData).distinct()) {
+                        AvelisXrayPack.install(context, gameData)
+                        AvelisXrayPack.applyPending(context, gameData)
+                    }
+                } catch (error: Exception) {
+                    trace.warning("AvelisMC X-Ray pack unavailable", error.message ?: error.javaClass.simpleName)
+                }
                 val bundledPackCount = BundledResourcePackInstaller.sync(
                     mods,
                     nativeModResult.loadedModIds,
