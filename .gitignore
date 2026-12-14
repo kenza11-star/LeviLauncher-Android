@@ -98,3 +98,11 @@ commit_msg.txt
 *.patch
 !/app/src/main/cpp/worldtools/vendor/zstd/build/
 /.vs
+
+# AvelisMC local ledger
+/avelismc-gateway/state.json
+/avelismc-gateway/state.json.*.tmp
+
+/avelismc-gateway/.wrangler/
+/avelismc-gateway/.dev.vars*
+/avelismc-gateway/node_modules/

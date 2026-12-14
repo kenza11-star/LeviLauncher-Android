@@ -8,7 +8,8 @@
 
 <resources>
     <!-- Common -->
-    <string name="app_name">LeviLauncher</string>
+    <string name="app_name">AvelisMC</string>
+    <string name="avelismc_app_label" translatable="false">AvelisMC</string>
     <string name="minecraft">Minecraft</string>
     <string name="launch">Launch</string>
     <string name="beta_badge">Beta</string>
@@ -877,7 +878,7 @@
     <string name="vanilla_prefix">Vanilla %s</string>
 
     <string name="about_page_title">About</string>
-    <string name="about_subtitle">LeviLauncher — A Modern Minecraft Bedrock Launcher</string>
+    <string name="about_subtitle">AvelisMC — AI-enabled Minecraft launcher, based on LeviLauncher</string>
     <string name="about_authors_title">👥 Authors &amp; Maintainers</string>
     <string name="about_author_name">DreamGuXiang</string>
     <string name="about_author_badge">Author</string>

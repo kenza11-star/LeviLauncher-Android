@@ -1,0 +1,28 @@
+{
+  "format_version": "1.19.60",
+  "stone": {
+    "textures": "stone",
+    "sound": "stone",
+    "blockshape": "invisible"
+  },
+  "deepslate": {
+    "textures": "deepslate",
+    "sound": "stone",
+    "blockshape": "invisible"
+  },
+  "tuff": {
+    "textures": "tuff",
+    "sound": "stone",
+    "blockshape": "invisible"
+  },
+  "dirt": {
+    "textures": "dirt",
+    "sound": "gravel",
+    "blockshape": "invisible"
+  },
+  "netherrack": {
+    "textures": "netherrack",
+    "sound": "stone",
+    "blockshape": "invisible"
+  }
+}

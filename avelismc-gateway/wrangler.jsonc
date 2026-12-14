@@ -1,0 +1,28 @@
+{
+  "name": "avelismc",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "AVELIS_GATEWAY",
+        "class_name": "AvelisGateway"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "AvelisGateway"
+      ]
+    }
+  ],
+  "vars": {
+    "AVELIS_NO_AUTH": "true"
+  }
+}

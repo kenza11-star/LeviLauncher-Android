@@ -84,6 +84,15 @@ object MinecraftRuntimePreparer {
             }
         }
 
+        listener.onProgress(10, "Checking launcher native runtime", "libgxcore.so")
+        listener.onLog("Checking launcher native runtime: libgxcore.so")
+        if (!NativeBridgeHelper.ensureGxCoreLoaded()) {
+            val cause = NativeBridgeHelper.getGxCoreLoadFailure()
+            val detail = cause?.message ?: cause?.javaClass?.simpleName ?: "unknown linker error"
+            trace.error("Launcher native runtime unavailable", detail)
+            throw IllegalStateException("Cannot load launcher libgxcore.so: " + detail, cause)
+        }
+        trace.milestone("Launcher native runtime linked")
         listener.onProgress(12, "Preparing game files")
         val gameManager = GamePackageManager.getInstance(context.applicationContext, version, trace, null)
         trace.milestone("Game files ready")
@@ -132,6 +141,9 @@ object MinecraftRuntimePreparer {
             loadMinecraftLibraries(gameManager, version, listener, trace)
             PreloaderInput.prepareRuntime()
             trace.milestone("Native runtime ready")
+            val fullbright = AvelisFullbright.prepare(context.applicationContext)
+            if (fullbright < 0) trace.warning("Fullbright unavailable", "Renderer signature not supported or native patch failed")
+            else if (fullbright == 1) trace.mark("Fullbright renderer patch applied")
 
             listener.onProgress(78, "Loading enabled mods")
             listener.onLog("Loading native mods")
@@ -155,6 +167,20 @@ object MinecraftRuntimePreparer {
                 val profileId = MinecraftLauncher.getStorageProfileId(version)
                 val internalGameData = LauncherStorage.getStorageGameDataDir(context, profileId, version.versionIsolation, false)
                 val externalGameData = LauncherStorage.getStorageGameDataDir(context, profileId, version.versionIsolation, true)
+                try {
+                    AvelisWorldTelemetry.install(context,internalGameData)
+                    AvelisWorldTelemetry.install(context,externalGameData)
+                } catch (error: Exception) {
+                    trace.warning("AvelisMC telemetry pack unavailable",error.message ?: error.javaClass.simpleName)
+                }
+                try {
+                    for (gameData in listOf(internalGameData, externalGameData).distinct()) {
+                        AvelisXrayPack.install(context, gameData)
+                        AvelisXrayPack.applyPending(context, gameData)
+                    }
+                } catch (error: Exception) {
+                    trace.warning("AvelisMC X-Ray pack unavailable", error.message ?: error.javaClass.simpleName)
+                }
                 val bundledPackCount = BundledResourcePackInstaller.sync(
                     mods,
                     nativeModResult.loadedModIds,

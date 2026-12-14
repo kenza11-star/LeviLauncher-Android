@@ -1184,6 +1184,15 @@ public class InbuiltOverlayManager {
         }
     }
 
+    /** Only expose native counts when the existing hotbar tracker is enabled in gameplay. */
+    public int[] getAvelisHotbarCounts() {
+        if (!hotbarTrackingEnabled || !activityActive || hudEditorMode ||
+                hotbarSlotOverlayMap.isEmpty() || HotbarSlotMod.getGameplayVisibilityState() != 1) return null;
+        int[] result = new int[9];
+        HotbarSlotMod.copyItemCounts(result);
+        return result;
+    }
+
     private void updateRuntimeVisibility() {
         InbuiltModManager manager = InbuiltModManager.getInstance(activity);
         boolean isPauseOnly = manager.isPauseMenuOnly();

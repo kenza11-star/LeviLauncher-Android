@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "AvelisMC X-Ray Glass",
+    "description": "Experimental private-world terrain visibility pack. Ores, fluids and gravity blocks retain normal textures.",
+    "uuid": "934a8847-a89d-4bba-9f97-7c90f2ec7640",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      0
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "ba8e95ce-2b6d-4b61-8dfa-7ad5fa398a67",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

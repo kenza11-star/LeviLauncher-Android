@@ -1,0 +1,4 @@
+import test from 'node:test';
+import {summarizeLedger} from './ledger.mjs';
+function summaryTests(fn){const a=(x,m)=>{if(!x)throw Error(m)};const f={tasks:[{title:"House",status:"queued",owner:null,id:"secret-id"},{title:"Farm",status:"claimed",owner:"GPT"},{title:"Done",status:"done"}],notes:[{owner:"GPT",key:"private",value:"secret"}],history:[{id:"private"}]};let r=fn(f);a(r.counts.queued===1&&r.counts.claimed===1&&r.counts.done===1,"counts");a(r.notes===1&&r.checkpoints===1&&!r.tasks,"aggregate default");r=fn(f,true);a(r.tasks.length===2&&r.tasks[1].owner==="GPT","active list");a(!JSON.stringify(r).includes("secret")&&!JSON.stringify(r).includes("private"),"private content omitted");a(fn({...f,tasks:Array(20).fill(f.tasks[0])},true).tasks.length===8,"bounded detail")}
+test('dashboard summary and private note isolation',()=>summaryTests(summarizeLedger));

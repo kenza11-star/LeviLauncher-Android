@@ -416,7 +416,8 @@ class GamePackageManager private constructor(
             try {
                 if (normalizedName == "gxcore") {
                     if (!NativeBridgeHelper.bootstrapGxCore()) {
-                        val detail = "gxcore bootstrap failed"
+                        val cause = NativeBridgeHelper.getGxCoreBootstrapFailure()
+                        val detail = "gxcore bootstrap failed: " + (cause?.message ?: cause?.javaClass?.simpleName ?: "unknown native error")
                         Log.e(TAG, "Failed to load $fileName from $source: $detail")
                         return LibraryLoadResult(normalizedName, fileName, source, false, elapsedSince(startedAt), detail)
                     }
