@@ -42,8 +42,8 @@ jobs:
           set -euo pipefail
 
           if [ -z "${GH_TOKEN:-}" ] || [ -z "${DISCORD_SDK_REPOSITORY:-}" ]; then
-            echo "::error::Configure the DISCORD_SDK_REPOSITORY Actions variable and DISCORD_SDK_TOKEN Actions secret."
-            exit 1
+            echo "Optional Discord integration disabled; no private SDK configured."
+            exit 0
           fi
 
           mkdir -p app/libs
@@ -146,7 +146,7 @@ jobs:
         run: yes | sdkmanager --licenses
 
       - name: Install Build Tools 35.0.0
-        run: sdkmanager "build-tools;35.0.0"
+        run: sdkmanager "build-tools;35.0.0" "platforms;android-36"
 
       - name: Verify installed SDK Packages
         run: sdkmanager --list
@@ -176,20 +176,19 @@ jobs:
         if: env.HAS_GOOGLE_SERVICES == 'true'
         run: ./gradlew assembleDebug assembleBeta assembleRelease
 
-      - name: Compile Debug Without Firebase Secrets
+      - name: Build experimental debug APK without Firebase secrets
         if: env.HAS_GOOGLE_SERVICES == 'false'
-        run: ./gradlew :app:compileDebugKotlin :app:compileDebugJavaWithJavac
+        run: ./gradlew :app:assembleDebug -PfirebaseCrashlytics.mappingFileUploadEnabled=false
 
       - name: App Unit Tests
-        if: env.HAS_GOOGLE_SERVICES == 'true'
         run: ./gradlew :app:testDebugUnitTest
 
-      - name: Upload Debug APK
-        if: env.HAS_GOOGLE_SERVICES == 'true'
+      - name: Upload AvelisMC debug APK
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: LeviLauncher-debug-apk
+          name: AvelisMC-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
       - name: Upload R8 mappings
         if: env.HAS_GOOGLE_SERVICES == 'true'

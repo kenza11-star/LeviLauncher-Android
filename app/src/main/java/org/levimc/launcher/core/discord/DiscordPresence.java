@@ -9,7 +9,6 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 
-import com.discord.socialsdk.DiscordSocialSdkInit;
 
 import org.levimc.launcher.BuildConfig;
 import org.levimc.launcher.core.minecraft.MinecraftActivity;
@@ -49,6 +48,24 @@ public final class DiscordPresence implements Application.ActivityLifecycleCallb
 
     public static void initialize(Application application) {
         if (instance == null) instance = new DiscordPresence(application);
+    }
+
+    private static void initializeOptionalDiscordSdk(Activity activity) {
+        try {
+            Class<?> sdk = Class.forName("com.discord.socialsdk.DiscordSocialSdkInit");
+            for (java.lang.reflect.Method method : sdk.getMethods()) {
+                if (method.getName().equals("setEngineActivity")
+                        && java.lang.reflect.Modifier.isStatic(method.getModifiers())
+                        && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0].isInstance(activity)) {
+                    method.invoke(null, activity);
+                    return;
+                }
+            }
+            throw new IllegalStateException("Compatible Discord SDK method not found");
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Optional Discord SDK unavailable", error);
+        }
     }
 
     public static boolean isConfigured() {
@@ -250,7 +267,7 @@ public final class DiscordPresence implements Application.ActivityLifecycleCallb
             worker.post(() -> {
                 if (!active) return;
                 try {
-                    DiscordSocialSdkInit.setEngineActivity(activity);
+                    initializeOptionalDiscordSdk(activity);
                     if (!NativeBridgeHelper.ensureGxCoreLoaded()) {
                         throw new UnsatisfiedLinkError("GXCore is unavailable");
                     }

@@ -22,7 +22,9 @@ if (!(discordApplicationId ==~ /[0-9]+/) ||
         new BigInteger(discordApplicationId) > BigInteger.valueOf(Long.MAX_VALUE)) {
     throw new GradleException('discord.application_id must be a numeric Discord Application ID, or 0 to disable the integration.')
 }
-discordApplicationId = new BigInteger(discordApplicationId).toString()
+def discordSdkFile = file('libs/discord_partner_sdk.aar')
+def hasDiscordSdk = discordSdkFile.exists()
+discordApplicationId = hasDiscordSdk ? new BigInteger(discordApplicationId).toString() : '0'
 def discordLargeImage = providers.gradleProperty('discord.large_image')
         .getOrElse(discordProperties.getProperty('large_image', '')).trim()
 
@@ -146,7 +148,7 @@ android {
                 mappingFileUploadEnabled true
                 nativeSymbolUploadEnabled true
             }
-            resValue "string", "app_name", "LeviLauncher Beta"
+            resValue "string", "app_name", "AvelisMC Beta"
             buildConfigField "boolean", "IS_BETA", "true"
             matchingFallbacks = ["release"]
             ndk {
@@ -189,7 +191,7 @@ android {
 }
 
 dependencies {
-    implementation files('libs/discord_partner_sdk.aar')
+    if (hasDiscordSdk) implementation files(discordSdkFile)
     implementation project(':minecraft')
     implementation project(':pojav_controls')
     implementation libs.commonmark
