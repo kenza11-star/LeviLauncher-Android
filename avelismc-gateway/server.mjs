@@ -3,6 +3,7 @@ import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import {createVision} from './vision.mjs';
 import {validate,route,craft,next} from './world.mjs';
+import {createNavigator} from './navigation.mjs';
 export function normalizeSteps(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
  let total=0,out=[];
@@ -73,6 +74,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const vision=createVision();
  let worldFrame=null,worldSession=null;
  const currentWorld=()=>vision.status().visionReady&&worldFrame?validate(worldFrame):null;
+ const navigator=createNavigator({state,route});
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
@@ -86,6 +88,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  {name:'get_world_state',description:'Fresh opt-in single-player Script API telemetry: position, rotation, dimension, health, inventory, observed local grid. Requires the Avelis telemetry behavior pack and Content Log File.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'get_inventory',description:'Read occupied main inventory slots, item identifiers and counts from live telemetry. Does not include armor or offhand.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'plan_navigation',description:'Find a shortest route through observed same-height walkable cells, avoiding unknown and blocked cells. Returns route, not movement.',inputSchema:{type:'object',properties:{x:{type:'integer'},y:{type:'integer'},z:{type:'integer'}},required:['x','y','z'],additionalProperties:false}},
+ {name:'navigate_to',description:'Experimental closed-loop navigation to an observed same-height target within the local grid. Requires current cardinal camera yaw, fresh telemetry and control. Uses small input pulses and verifies position after each acknowledgment. Stops on missing telemetry, obstacles, low health, stuck input or timeout.',inputSchema:{type:'object',properties:{x:{type:'integer'},y:{type:'integer'},z:{type:'integer'}},required:['x','y','z'],additionalProperties:false}},
  {name:'plan_crafting',description:'Calculate materials for a small supported recipe set without changing inventory. Requires actual Minecraft crafting UI for execution.',inputSchema:{type:'object',properties:{item:{type:'string'},count:{type:'integer',minimum:1,maximum:64}},required:['item','count'],additionalProperties:false}},
  {name:'survival_next_goal',description:'Choose next advisory survival goal from live health and inventory. Does not start autonomous movement.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
@@ -105,21 +108,24 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}chunks.push(chunk)}const body=Buffer.concat(chunks).toString('utf8');
  let m;try{m=JSON.parse(body)}catch{return send(400,{error:'Invalid JSON'})}
  if(!m||typeof m!=='object'||Array.isArray(m))return send(400,{error:'Object required'});
- if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;if(worldSession!==m.session){worldFrame=null;worldSession=m.session}worldFrame=visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;return send(200,{...state.poll(m),capture:vision.poll({...m,visionReady})})}
+ if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;if(worldSession!==m.session){navigator.cancel("Device session changed");worldFrame=null;worldSession=m.session}worldFrame=visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;const capture=vision.poll({...m,visionReady});const reply=state.poll(m);navigator.tick(currentWorld());return send(200,{...reply,capture})}
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
  state.seen(ai);
  if(!Object.hasOwn(m,'id'))return send(202);
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.6.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.7.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld()};
+ if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status()};
+ else if(name==='navigate_to')result=navigator.start(ai,currentWorld(),{x:args.x,y:args.y,z:args.z});
+ else if(name==='stop_movement'){navigator.cancel();result=state.stopMovement()}
+ else if(navigator.status().active&&['move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'Navigation owns the input; call stop_movement first'};
  else if(['get_world_state','get_inventory','plan_navigation','plan_crafting','survival_next_goal'].includes(name)){
   const f=currentWorld();
   if(!f)result={error:'Fresh telemetry unavailable: enable the private-world behavior pack, Content Log File, and local sharing consent'};
@@ -132,7 +138,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  else if(name==='move_player')result=state.enqueue(ai,args.direction,args.durationMs);
  else if(name==='set_movement')result=state.setMovement(ai,args.keys,args.look??null);
  else if(name==='renew_movement')result=state.renewMovement(ai);
- else if(name==='stop_movement')result=state.stopMovement();
+
  else if(name==='run_actions')result=state.startSequence(ai,args.steps);
  else if(name==='get_hotbar'){const v=vision.status();result=v.visionReady&&v.observation?.hotbar?{counts:v.observation.hotbar,receivedAt:v.observation.receivedAt}:{error:'Hotbar tracking or gameplay observation unavailable'}}
  else if(name==='request_screenshot')result=vision.request(ai);
