@@ -19,6 +19,11 @@ object NativeBridgeHelper {
     private var gxcoreLoaded = false
     @Volatile
     private var lastGxCoreLoadError: Throwable? = null
+    @Volatile
+    private var lastGxCoreBootstrapError: Throwable? = null
+
+    @JvmStatic
+    fun getGxCoreBootstrapFailure(): Throwable? = lastGxCoreBootstrapError
 
     @JvmStatic
     fun getGxCoreLoadFailure(): Throwable? = lastGxCoreLoadError
@@ -74,12 +79,16 @@ object NativeBridgeHelper {
     @JvmStatic
     fun bootstrapGxCore(): Boolean {
         if (!ensureGxCoreLoaded()) {
+            lastGxCoreBootstrapError = getGxCoreLoadFailure()
             return false
         }
         return try {
             nativeBootstrapGxCore()
+            lastGxCoreBootstrapError = null
             true
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            lastGxCoreBootstrapError = error
+            Log.e("NativeBridgeHelper", "gxcore native bootstrap failed", error)
             false
         }
     }

@@ -36,6 +36,14 @@ def check(apk):
             header = subprocess.check_output(["readelf", "-h", str(path)], text=True)
             if not re.search(r"Machine:\s+AArch64\b", header) or not re.search(r"Type:\s+DYN\b", header):
                 raise ValueError(f"{apk}: {library} is not an AArch64 shared object")
+            if library == "libgxcore.so":
+                symbols = subprocess.check_output(["readelf", "--dyn-syms", "--wide", str(path)], text=True)
+                if not any(re.search(r"\b(?:FUNC|NOTYPE)\s+(?:GLOBAL|WEAK)\s+(?:DEFAULT|PROTECTED)\s+(?!UND\b)\S+\s+JNI_OnLoad(?:@\S+)?$", line.strip()) for line in symbols.splitlines()):
+                    raise ValueError(f"{apk}: gxcore missing exported JNI_OnLoad")
+                segments = subprocess.check_output(["readelf", "-lW", str(path)], text=True)
+                loads = [line.split() for line in segments.splitlines() if line.strip().startswith("LOAD ")]
+                if not loads or any(int(fields[-1], 16) < 16384 or (int(fields[1], 16) - int(fields[2], 16)) % 16384 for fields in loads):
+                    raise ValueError(f"{apk}: gxcore has incompatible 16 KB LOAD segments")
             dynamic = subprocess.check_output(["readelf", "-d", str(path)], text=True)
             needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic))
             if library == "libgxcore.so" and not needed:

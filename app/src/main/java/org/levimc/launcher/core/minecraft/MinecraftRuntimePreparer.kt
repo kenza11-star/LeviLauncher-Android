@@ -84,6 +84,15 @@ object MinecraftRuntimePreparer {
             }
         }
 
+        listener.onProgress(10, "Checking launcher native runtime", "libgxcore.so")
+        listener.onLog("Checking launcher native runtime: libgxcore.so")
+        if (!NativeBridgeHelper.ensureGxCoreLoaded()) {
+            val cause = NativeBridgeHelper.getGxCoreLoadFailure()
+            val detail = cause?.message ?: cause?.javaClass?.simpleName ?: "unknown linker error"
+            trace.error("Launcher native runtime unavailable", detail)
+            throw IllegalStateException("Cannot load launcher libgxcore.so: " + detail, cause)
+        }
+        trace.milestone("Launcher native runtime linked")
         listener.onProgress(12, "Preparing game files")
         val gameManager = GamePackageManager.getInstance(context.applicationContext, version, trace, null)
         trace.milestone("Game files ready")
