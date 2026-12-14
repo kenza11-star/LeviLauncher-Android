@@ -26,6 +26,11 @@ jobs:
       - name: Native dependency validator regression tests
         run: python3 -m unittest discover -s scripts -p test_check_native_apk.py
 
+      - name: Fullbright instruction encoding regression test
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/avelis_fullbright_encoding_test.cpp -o /tmp/avelis-fullbright-test
+          /tmp/avelis-fullbright-test
+
   build:
     needs: validate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
