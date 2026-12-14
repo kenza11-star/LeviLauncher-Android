@@ -69,11 +69,12 @@ final class AvelisSeedMapSettings {
             "Source: MineSeedFinder. Search sends the seed and X/Z to this external provider. MCP tokens are never sent. The API does not select a specific Bedrock version; predictions use its model."),10,false));
         search=button(host,tr("Cari & buat peta","Search & generate map"),this::query);
         status=theme.label(tr("Belum ada hasil","No results yet"),10,false);host.addView(status);
+        selected=theme.label(tr("Ketuk peta untuk koordinat X/Z.","Tap the map for X/Z coordinates."),11,false);
         map=new PredictionView(context,theme,(label,coordinates)->{selected.setText(label);selectedCoordinates=coordinates;});
         LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,theme.dp(280));mp.setMargins(0,theme.dp(6),0,theme.dp(6));host.addView(map,mp);
         LinearLayout nav=new LinearLayout(context);host.addView(nav);
         navButton(nav,"←",()->shift(-1,0));navButton(nav,"↑",()->shift(0,-1));navButton(nav,"↓",()->shift(0,1));navButton(nav,"→",()->shift(1,0));
-        selected=theme.label(tr("Ketuk peta untuk koordinat X/Z.","Tap the map for X/Z coordinates."),11,false);host.addView(selected);
+        host.addView(selected);
         button(host,tr("Salin koordinat","Copy coordinates"),()->{if(!selectedCoordinates.isEmpty()){ClipboardManager c=(ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);if(c!=null)c.setPrimaryClip(ClipData.newPlainText("Minecraft X Z",selectedCoordinates));}});
         host.addView(theme.label(tr("Struktur terdekat","Nearby structures"),12,true));
         resultList=new LinearLayout(context);resultList.setOrientation(LinearLayout.VERTICAL);host.addView(resultList);
