@@ -29,6 +29,7 @@ final class AvelisVisualSettings {
         host.addView(theme.label(tr("Efek Minecraft asli, untuk dunia pribadi dengan cheats dan pack AvelisMC aktif. Tombol menyalin perintah; tempel ke chat Minecraft untuk menjalankannya. ON berlaku satu jam.", "Actual Minecraft effect in a private world with cheats and the AvelisMC pack enabled. Buttons copy commands; paste into Minecraft chat to execute. ON lasts one hour."),10,false));
         button(tr("Salin perintah ON","Copy ON command"),"/scriptevent avelis:nightvision on");
         button(tr("Salin perintah OFF","Copy OFF command"),"/scriptevent avelis:nightvision off");
+        new AvelisFullbrightSettings(context, game, theme, host);
         new AvelisXraySettings(context, game, theme, host);
         host.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
             public void onViewAttachedToWindow(View v){executor=Executors.newSingleThreadExecutor();host.removeCallbacks(refresh);host.post(refresh);}

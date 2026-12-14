@@ -141,6 +141,9 @@ object MinecraftRuntimePreparer {
             loadMinecraftLibraries(gameManager, version, listener, trace)
             PreloaderInput.prepareRuntime()
             trace.milestone("Native runtime ready")
+            val fullbright = AvelisFullbright.prepare(context.applicationContext)
+            if (fullbright < 0) trace.warning("Fullbright unavailable", "Renderer signature not supported or native patch failed")
+            else if (fullbright == 1) trace.mark("Fullbright renderer patch applied")
 
             listener.onProgress(78, "Loading enabled mods")
             listener.onLog("Loading native mods")

@@ -12,3 +12,7 @@ endif()
 add_subdirectory(preloader)
 add_subdirectory(libHttpClient/Build/libHttpClient.Android)
 add_subdirectory(worldtools)
+
+# AvelisMC experimental native renderer enhancement
+add_library(avelis_fullbright SHARED avelis_fullbright.cpp)
+target_compile_features(avelis_fullbright PRIVATE cxx_std_17)
