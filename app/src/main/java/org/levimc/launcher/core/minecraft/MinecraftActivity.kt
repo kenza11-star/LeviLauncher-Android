@@ -41,6 +41,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     private lateinit var gameManager: GamePackageManager
     private lateinit var trace: LaunchTrace
     private var overlayManager: InbuiltOverlayManager? = null
+    private val avelisBridge by lazy { AvelisBridge(this) }
     private var normalExitPrepared = false
     private var normalExitRestartScheduled = false
     private var gameRuntimeStarted = false
@@ -292,6 +293,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
             startInbuiltModServices()
         }
         overlayManager?.setActivityActive(true)
+        avelisBridge.attach()
         PojavControls.setActivityActive(hasWindowFocus())
     }
 
@@ -382,6 +384,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) avelisBridge.pauseControl()
         if (shouldConsumeMouseMotion(event)) {
             return true
         }
@@ -498,6 +501,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     override fun onPause() {
+        avelisBridge.stop()
         PojavControls.setActivityActive(false)
         overlayManager?.setActivityActive(false)
         overlayManager?.releaseModMenuShortcut()
@@ -514,6 +518,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) avelisBridge.pauseControl()
         PojavControls.setActivityActive(hasFocus)
         if (!hasFocus) {
             overlayManager?.releaseModMenuShortcut()
@@ -523,6 +528,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     }
 
     override fun onDestroy() {
+        avelisBridge.dispose()
         PreloaderInput.cancelDocumentRequest("Minecraft closed")
         ModManager.disableAndUnloadLoadedMods()
         val shouldPrepareNormalExit = shouldRestartAfterNormalExit()
