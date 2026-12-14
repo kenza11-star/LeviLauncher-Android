@@ -104,6 +104,9 @@ android {
     sourceSets {
         main {
             assets.srcDirs += rootProject.file('resources')
+            // gxcore from upstream activity-sharing requires the optional Discord native SDK.
+            // Select the last pre-Discord core when the matching SDK is not available.
+            jniLibs.srcDir(hasDiscordSdk ? 'src/withDiscordSdk/jniLibs' : 'src/noDiscordSdk/jniLibs')
         }
     }
     buildTypes {

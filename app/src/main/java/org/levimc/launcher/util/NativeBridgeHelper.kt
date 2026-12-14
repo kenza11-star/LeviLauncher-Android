@@ -9,6 +9,7 @@ import org.levimc.launcher.core.minecraft.LauncherApplication
 import androidx.core.content.edit
 import android.widget.Toast
 import android.view.Gravity
+import android.util.Log
 import org.levimc.launcher.R
 import androidx.annotation.Keep
 
@@ -16,6 +17,11 @@ import androidx.annotation.Keep
 object NativeBridgeHelper {
     @Volatile
     private var gxcoreLoaded = false
+    @Volatile
+    private var lastGxCoreLoadError: Throwable? = null
+
+    @JvmStatic
+    fun getGxCoreLoadFailure(): Throwable? = lastGxCoreLoadError
 
     @JvmStatic
     fun getAppContext(): Context {
@@ -34,8 +40,15 @@ object NativeBridgeHelper {
                 try {
                     System.loadLibrary("gxcore")
                     gxcoreLoaded = true
+                    lastGxCoreLoadError = null
                     true
-                } catch (_: Throwable) {
+                } catch (error: LinkageError) {
+                    lastGxCoreLoadError = error
+                    Log.e("NativeBridgeHelper", "Cannot load libgxcore.so", error)
+                    false
+                } catch (error: SecurityException) {
+                    lastGxCoreLoadError = error
+                    Log.e("NativeBridgeHelper", "Cannot load libgxcore.so", error)
                     false
                 }
             }
@@ -74,7 +87,10 @@ object NativeBridgeHelper {
     @JvmStatic
     fun loadMinecraftRuntime(libraryPath: String) {
         if (!ensureGxCoreLoaded()) {
-            throw UnsatisfiedLinkError("Failed to load gxcore for the Minecraft runtime")
+            val cause = getGxCoreLoadFailure()
+            throw UnsatisfiedLinkError("Failed to load gxcore for the Minecraft runtime: ${cause?.message ?: "unknown linker error"}").apply {
+                if (cause != null) initCause(cause)
+            }
         }
         nativeLoadMinecraftRuntime(libraryPath)?.let { error ->
             throw UnsatisfiedLinkError(error)
