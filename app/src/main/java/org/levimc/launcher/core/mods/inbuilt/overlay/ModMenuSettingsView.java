@@ -48,9 +48,9 @@ final class ModMenuSettingsView {
         scroll.addView(strip);
         host.addView(scroll, new LinearLayout.LayoutParams(-1, theme.dp(40)));
         int[] titles = {R.string.mm_appearance, R.string.mm_layout, R.string.mm_floating_button, R.string.mm_notifications, R.string.mm_controls};
-        for (int i = 0; i < titles.length + (game == null ? 0 : 3); i++) {
+        for (int i = 0; i < titles.length + (game == null ? 0 : 4); i++) {
             final int index = i;
-            TextView tab = theme.label(i < titles.length ? context.getString(titles[i]) : i == titles.length ? "MCP" : i == titles.length + 1 ? tr("Peta Dunia", "World Map") : tr("Visual", "Visual"), 11, false);
+            TextView tab = theme.label(i < titles.length ? context.getString(titles[i]) : i == titles.length ? "MCP" : i == titles.length + 1 ? tr("Peta Dunia", "World Map") : i == titles.length + 2 ? tr("Visual", "Visual") : "Seed Map", 11, false);
             tab.setGravity(Gravity.CENTER);
             tab.setPadding(theme.dp(10), 0, theme.dp(10), 0);
             LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(-2, theme.dp(36));
@@ -67,7 +67,7 @@ final class ModMenuSettingsView {
             pages.add(content);
         }
         appearance(); layout(); floatingButton(); notifications(); controls();
-        if (game != null) { mcp(); worldMap(); visual(); }
+        if (game != null) { mcp(); worldMap(); visual(); new AvelisSeedMapSettings(context, game, theme, pages.get(8)); }
         int selected = prefs.number("settings_page", 0, 0, pages.size() - 1);
         select(selected);
         strip.post(() -> scroll.scrollTo(Math.max(0, tabs.get(selected).getLeft() - theme.dp(8)), 0));
