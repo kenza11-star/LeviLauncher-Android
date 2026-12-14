@@ -226,7 +226,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             actionSequence.update(sequence)
                             if (sequence == null) sequenceAck = null
                             val survival = response.optJSONObject("survival")
-                            val activityText = if (survival != null) " · " + survival.optString("phase").take(24)
+                            val building = response.optJSONObject("building")
+                            val activityText = if (building != null) " · BUILD " + building.optInt("verified") + "/" + building.optInt("total")
+                            else if (survival != null) " · " + survival.optString("phase").take(24)
                             else if (guiSession != null) " · GUI" else if (actionSequence.active) " · " + actionSequence.progress
                             else if (continuousId != null && move != null)
                                 " · " + move.optJSONArray("keys")?.let { arr ->

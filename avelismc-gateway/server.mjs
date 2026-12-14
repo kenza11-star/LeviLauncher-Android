@@ -7,6 +7,7 @@ import {createNavigator} from './navigation.mjs';
 import {recipeChain,blueprint,createMemory} from './planner.mjs';
 import {createGui,inventoryChecks} from './gui.mjs';
 import {createSurvival} from './survival.mjs';
+import {inspectBlueprint,createBuilder} from './building.mjs';
 export function normalizeSteps(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
  let total=0,out=[];
@@ -81,6 +82,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const memory=createMemory();
  const gui=createGui(),checks=inventoryChecks();
  const survival=createSurvival({state,navigator,route});
+ const builder=createBuilder({state,inspect:inspectBlueprint});
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
@@ -110,6 +112,10 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  {name:'start_survival',description:'Start bounded experimental private-world survival loop. Can gather aimed oak logs, use supported hotbar food when aiming into open space, and explore observed flat cells. Stops rather than guessing; crafting/building still need AI-guided tools.',inputSchema:{type:'object',properties:{goal:{type:'string',enum:['auto','wood','eat','explore']},count:{type:'integer',minimum:1,maximum:16}},required:['goal'],additionalProperties:false}},
  {name:'stop_survival',description:'Stop current survival loop and release its inputs.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'get_survival_status',description:'Read active survival task and last observed outcome.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+{"name":"inspect_blueprint","description":"Inspect shelter material and observed matching, empty, blocked and unknown blocks","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"width":{"type":"integer","minimum":5,"maximum":12},"depth":{"type":"integer","minimum":5,"maximum":12},"height":{"type":"integer","minimum":3,"maximum":6},"block":{"type":"string"}},"required":["x","y","z","width","depth","height","block"],"additionalProperties":false}},
+{"name":"start_build","description":"Start experimental shelter placement loop using currently aimed support and observed empty target","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"width":{"type":"integer","minimum":5,"maximum":12},"depth":{"type":"integer","minimum":5,"maximum":12},"height":{"type":"integer","minimum":3,"maximum":6},"block":{"type":"string"}},"required":["x","y","z","width","depth","height","block"],"additionalProperties":false}},
+{"name":"get_build_status","description":"Read observed build progress","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"stop_build","description":"Cancel active build","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
@@ -130,7 +136,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  if(req.url==='/device/poll'){
   if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});
   const o=m.observation;
-  if(worldSession!==m.session){survival.cancel("Device session changed");navigator.cancel("Device session changed");gui.cancel("Device session changed");checks.clear();memory.clear();worldFrame=null;worldSession=m.session}
+  if(worldSession!==m.session){builder.cancel("Device session changed");survival.cancel("Device session changed");navigator.cancel("Device session changed");gui.cancel("Device session changed");checks.clear();memory.clear();worldFrame=null;worldSession=m.session}
   const gp=gui.poll(m),gs=gui.status();
   const hud=o?.hud===true&&o.menu===false&&o.textInput===false;
   const menu=gs.active?.phase==='menu'&&m.guiMode==='menu'&&o?.gui===true&&o.hud===false&&o.menu===true&&o.textInput===false;
@@ -138,8 +144,8 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
   worldFrame=hud&&visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;
   const capture=vision.poll({...m,visionReady,observation:{...o,gui:!!menu}});
   const reply=state.poll({...m,ready:m.ready&&!gs.active,sequenceReady:m.sequenceReady&&!gs.active});
-  navigator.tick(currentWorld());survival.tick(currentWorld());const active=state.status();
-  return send(200,{...reply,action:reply.action&&active.pending?.id===reply.action.id?reply.action:null,sequence:reply.sequence&&active.sequence?.id===reply.sequence.id?reply.sequence:null,capture,navigation:navigator.status().active,survival:survival.status().active,guiAction:gp.action,guiLease:gp.lease});
+  navigator.tick(currentWorld());survival.tick(currentWorld());builder.tick(currentWorld());const active=state.status();
+  return send(200,{...reply,action:reply.action&&active.pending?.id===reply.action.id?reply.action:null,sequence:reply.sequence&&active.sequence?.id===reply.sequence.id?reply.sequence:null,capture,navigation:navigator.status().active,survival:survival.status().active,building:builder.status().active,guiAction:gp.action,guiLease:gp.lease});
  }
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
  state.seen(ai);
@@ -147,14 +153,19 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.10.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.11.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status()};
+ if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld(),navigation:navigator.status(),gui:gui.status(),survival:survival.status(),building:builder.status()};
+ else if(name==='get_build_status')result=builder.status();
+ else if(name==='stop_build'){builder.cancel();result={status:'stop_requested'}}
+ else if(name==='inspect_blueprint')result=inspectBlueprint(currentWorld(),blueprint(args));
+ else if(name==='start_build')result=gui.status().active||navigator.status().active||survival.status().active?{error:'Another task owns input'}:builder.start(ai,currentWorld(),blueprint(args));
+ else if(builder.status().active&&['start_survival','open_gui','navigate_to','move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'Building owns input; stop_build first'};
  else if(name==='get_survival_status')result=survival.status();
  else if(name==='stop_survival'){survival.cancel();result={status:'stop_requested'}}
  else if(name==='start_survival')result=gui.status().active?{error:'Close GUI first'}:survival.start(ai,currentWorld(),args.goal,args.count??1);
@@ -175,7 +186,7 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
   else if(name==='list_waypoints')result={waypoints:memory.list(ai)};
   else result=recipeChain(f,args.item,args.count);
  }
- else if(name==='stop_movement'){survival.cancel();gui.cancel('Stop requested');navigator.cancel();result=state.stopMovement()}
+ else if(name==='stop_movement'){builder.cancel();survival.cancel();gui.cancel('Stop requested');navigator.cancel();result=state.stopMovement()}
  else if(navigator.status().active&&['move_player','set_movement','renew_movement','run_actions'].includes(name))result={error:'Navigation owns the input; call stop_movement first'};
  else if(['get_world_state','get_inventory','plan_navigation','plan_crafting','survival_next_goal'].includes(name)){
   const f=currentWorld();

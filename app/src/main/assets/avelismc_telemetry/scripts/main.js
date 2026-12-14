@@ -26,7 +26,16 @@ system.runInterval(()=>{
    frame.entities=p.dimension.getEntities({location:q,maxDistance:12,closest:16}).filter(e=>e.typeId!=="minecraft:player").slice(0,12).map(e=>[e.typeId,e.location.x,e.location.y,e.location.z]);
   }catch{}
   try{const h=p.getComponent("minecraft:player.hunger");if(h&&Number.isFinite(h.currentValue))frame.hunger=h.currentValue}catch{}
-  try{const hit=p.getBlockFromViewDirection({maxDistance:5});if(hit?.block){const b=hit.block;frame.target={id:b.typeId,position:[b.location.x,b.location.y,b.location.z]}}else frame.target=null}catch{}
+  try{const hit=p.getBlockFromViewDirection({maxDistance:5});if(hit?.block){const b=hit.block;frame.target={id:b.typeId,position:[b.location.x,b.location.y,b.location.z]};const d={up:[0,1,0],down:[0,-1,0],north:[0,0,-1],south:[0,0,1],west:[-1,0,0],east:[1,0,0]}[String(hit.face).toLowerCase()];if(d)frame.target.placement=frame.target.position.map((v,i)=>v+d[i])}else frame.target=null}catch{}
+  try{
+   const origin=[x-3,y-1,z-3],size=[7,5,7],palette=[],cells=[],ids=new Map();
+   for(let dy=0;dy<size[1];dy++)for(let dz=0;dz<size[2];dz++)for(let dx=0;dx<size[0];dx++){
+    let i=-1;
+    try{const b=p.dimension.getBlock({x:origin[0]+dx,y:origin[1]+dy,z:origin[2]+dz});if(b){const k=b.isAir?"minecraft:air":b.typeId;if(!ids.has(k)&&palette.length<64){ids.set(k,palette.length);palette.push(k)}i=ids.get(k)??-1}}catch{}
+    cells.push(i);
+   }
+   frame.blocks={origin,size,palette,cells};
+  }catch{}
   console.warn("AVELIS_WORLD_V1:"+JSON.stringify(frame));
  }catch{/* No guessed values when data is unavailable. */}
 },20);
