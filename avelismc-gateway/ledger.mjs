@@ -1,4 +1,9 @@
 import crypto from 'node:crypto';
+export function summarizeLedger(data,details=false){
+ const counts={queued:0,claimed:0,interrupted:0,done:0,cancelled:0};
+ for(const t of data.tasks)if(Object.hasOwn(counts,t.status))counts[t.status]++;
+ return {counts,notes:data.notes.length,checkpoints:data.history.length,...(details?{tasks:data.tasks.filter(t=>["queued","claimed","interrupted"].includes(t.status)).slice(0,8).map(t=>({title:t.title,status:t.status,owner:t.owner}))}:{})};
+}
 export function createLedger({load=()=>null,save=()=>{},clock=Date.now,id=()=>crypto.randomUUID()}={}){
  const copy=v=>JSON.parse(JSON.stringify(v)),empty=()=>({v:1,tasks:[],notes:[],history:[]});
  const validName=s=>typeof s==="string"&&/^[-A-Za-z0-9_ ]{1,24}$/.test(s);
@@ -16,6 +21,7 @@ export function createLedger({load=()=>null,save=()=>{},clock=Date.now,id=()=>cr
  return {
  add(owner,title){if(!validName(owner)||!validText(title,160))return {error:"Invalid task title"};return transaction(d=>{if(d.tasks.length>=128)return {error:"Task queue full; purge finished tasks"};const t={id:id(),createdBy:owner,title:title.trim(),owner:null,status:"queued",updatedAt:clock()};d.tasks.push(t);return t})},
  list(){return copy(data.tasks)},
+ summary(details=false){return summarizeLedger(data,details)},
  claim(owner,taskId,ready){if(!ready||!validName(owner))return {error:"Fresh authorized gameplay required to claim"};return transaction(d=>{const t=d.tasks.find(t=>t.id===taskId);if(!t||!["queued","interrupted"].includes(t.status))return {error:"Task unavailable"};if(d.tasks.some(t=>t.status==="claimed"&&t.owner===owner))return {error:"Finish or release your current task"};t.owner=owner;t.status="claimed";t.updatedAt=clock();return t})},
  update(owner,taskId,status){if(!["done","queued","cancelled"].includes(status))return {error:"Invalid task status"};return transaction(d=>{const t=d.tasks.find(t=>t.id===taskId);if(!t||!(t.status==="claimed"&&t.owner===owner||["queued","interrupted"].includes(t.status)&&t.createdBy===owner&&status==="cancelled"))return {error:"Not your task or task not active"};t.status=status;if(status==="queued")t.owner=null;t.updatedAt=clock();return t})},
  purge(owner){return transaction(d=>{const n=d.tasks.length;d.tasks=d.tasks.filter(t=>!["done","cancelled"].includes(t.status)||t.createdBy!==owner);return {removed:n-d.tasks.length}})},

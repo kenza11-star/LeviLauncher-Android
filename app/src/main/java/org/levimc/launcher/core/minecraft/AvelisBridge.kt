@@ -44,7 +44,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     private val ui = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
-    private var label: TextView? = null
+    private var hud: AvelisHud? = null
+    @Volatile private var dashboardRequested = false
     @Volatile private var generation = 0
     @Volatile private var running = false
     @Volatile private var armed = false
@@ -110,24 +111,16 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
     }
 
     fun attach() {
-        if (label != null) return
+        if (hud != null) return
         val root = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
-        val view = TextView(activity).apply {
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0xD91B2025.toInt())
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            minHeight = dp(44)
-            elevation = dp(120).toFloat()
-            text = "AI LINK  ·  Offline"
-            contentDescription = "AvelisMC AI connection settings"
-            setOnClickListener { if (running) stop() else showSettings() }
-        }
-        val params = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-        params.topMargin = dp(12)
-        root.addView(view, params)
-        label = view
+        hud=AvelisHud(activity, {
+            stop(); showSettings()
+        }, {
+            stop()
+        }, { visible ->
+            dashboardRequested=visible
+            if(visible)pauseControl()
+        }).also { it.attach(root) }
     }
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density + .5f).toInt()
     private fun showSettings() {
@@ -143,7 +136,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         val worldConsent = CheckBox(activity).apply { text = "Share coordinates, main inventory and nearby block map (private telemetry pack)." }
         val guiConsent = CheckBox(activity).apply { text = "Allow AI inventory and crafting GUI interaction in this private world." }
         content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent); content.addView(worldConsent); content.addView(guiConsent)
-        val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(content)
+        val scroll=android.widget.ScrollView(activity).apply { addView(content) }
+        val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(scroll)
             .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create()
         dialog = d
         d.setOnDismissListener { if (dialog === d) dialog = null }
@@ -174,15 +168,17 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         worldAllowed = shareWorld && shareVision
         guiAllowed = allowGui && allow && shareVision
         val worldReader = AvelisWorldTelemetry(listOfNotNull(activity.filesDir,activity.getExternalFilesDir(null)))
-        label?.text = "AI LINK  ·  Connecting"
+        hud?.state("CONNECTING",true,"Establishing relay")
         ui.post(heartbeat)
         loop = Thread({
             var ack: JSONObject? = null
             var delay = 350L
+            var bytes = 0L
             while (running && generation == epoch && !Thread.currentThread().isInterrupted) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
                     data.put("sequenceReady", sequenceReady)
+                    data.put("dashboard",dashboardRequested)
                     data.put("guiMode",guiMode)
                     guiAck?.let { data.put("guiAck",it) }
                     val world = if (worldAllowed && visionReady && guiMode!="menu") worldReader.read() else null
@@ -194,17 +190,22 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                     sentVision?.let { data.put("visionAck",it) }
                     ack?.let { data.put("ack",it) }
                     remoteAck?.let { data.put("movementAck",it) }
+                    val payload=data.toString()
+                    bytes+=payload.toByteArray(Charsets.UTF_8).size.toLong()
                     val requestStarted = SystemClock.elapsedRealtime()
                     val request = Request.Builder().url(origin + "/device/poll")
                         .header("Authorization","Bearer " + secret)
-                        .post(data.toString().toRequestBody("application/json".toMediaType())).build()
+                        .post(payload.toRequestBody("application/json".toMediaType())).build()
                     val response = http.newCall(request).execute().use {
                         if (!it.isSuccessful) throw java.io.IOException("Gateway HTTP " + it.code)
-                        JSONObject(it.body?.string() ?: throw java.io.IOException("Empty response"))
+                        val raw=it.body?.string() ?: throw java.io.IOException("Empty response")
+                        bytes+=raw.toByteArray(Charsets.UTF_8).size.toLong()
+                        JSONObject(raw)
                     }
                     if (generation != epoch || !running) break
                     lastRelayResponse = SystemClock.elapsedRealtime()
                     val latency = lastRelayResponse - requestStarted
+                    val traffic=bytes
                     if (sentVision != null && visionAck === sentVision) visionAck = null
                     ack = null
                     delay = 350L
@@ -236,15 +237,15 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 }.orEmpty()
                             else if (armed) "  ·  AI enabled" else "  ·  Manual"
                             val navigation = response.optJSONObject("navigation")
-                            val pos = world?.optJSONArray("position")
-                            val stats = if (pos != null && pos.length()==3)
-                                " · XYZ " + (0..2).joinToString(" ") { kotlin.math.floor(pos.optDouble(it)).toInt().toString() } +
-                                    " · HP " + (world?.optDouble("health") ?: 0.0).toInt() +
-                                    (if (world?.has("hunger")==true && !world.isNull("hunger")) " · FOOD " + world.optDouble("hunger").toInt() else "")
-                            else ""
-                            label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
-                                " · " + latency + "ms" + activityText + (if (navigation != null) " · NAV" else "") +
-                                (if (visionReady) " · VISION" else "") + stats + "\nTap to disconnect"
+                            val fps = try {
+                                val mod=org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod.nativeIsInitialized()
+                                if(mod)org.levimc.launcher.core.mods.inbuilt.nativemod.FpsMod.nativeGetFps().takeIf { it>0 } else null
+                            } catch (_:LinkageError){null} catch (_:Exception){null}
+                            val mode=if(armed)"AI ACTIVE" else if(visionReady)"OBSERVE" else "MANUAL"
+                            hud?.update(mode,names,activityText.trim(' ','·')+(if(navigation!=null)" · NAV" else ""),
+                                if(visionReady)world else null,latency,traffic,fps,response.optJSONObject("dashboard"),
+                                response.optBoolean("persistence"),response.optBoolean("ledgerError"))
+
                         }
                     }
                     val action = response.optJSONObject("action")
@@ -268,7 +269,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                             visionReady = false
                             visionAck = null
                             captureId = null
-                            label?.text = "AI LINK  ·  Reconnecting (manual)\nTap to disconnect"
+                            hud?.state("RECONNECT",true,"Control revoked; reconnect to arm")
                         }
                     }
                     delay = minOf(delay * 2,8000L)
@@ -529,7 +530,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         currentAction = id; completion = future; held = code; heldSince = SystemClock.uptimeMillis()
         try {
             sendKey(code,true)
-            label?.text = action.optString("client").take(24) + " · " + action.optString("direction") + "\nTap to disconnect"
+            hud?.state("AI ACTIVE",true,action.optString("client").take(24)+" · "+action.optString("direction"))
             ui.postDelayed({ if (completion === future) release(true,"Input dispatched; world position not verified") },duration.toLong())
         } catch (_: Exception) { release(false,"Input dispatch failed") }
     }
@@ -554,7 +555,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         release(false,"Manual takeover")
         clearContinuous()
         remoteAck = null
-        if (running) label?.text = "AI LINK  ·  Manual\nTap to disconnect"
+        if (running) hud?.state("MANUAL",true,"Local control")
     }
     fun stop() {
         ++generation
@@ -569,13 +570,14 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         remoteAck = null
         loop?.interrupt(); loop = null
         http.dispatcher.cancelAll()
-        label?.text = "AI LINK  ·  Offline"
+        dashboardRequested=false
+        hud?.state("OFFLINE",false)
     }
     fun dispose() {
         dialog?.dismiss()
         stop()
         imageWorker.shutdown()
-        label?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        label = null
+        hud?.dispose()
+        hud = null
     }
 }
