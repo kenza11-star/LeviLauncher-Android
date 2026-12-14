@@ -2,6 +2,7 @@ import http from 'node:http';
 import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import {createVision} from './vision.mjs';
+import {validate,route,craft,next} from './world.mjs';
 export function normalizeSteps(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>32)return null;
  let total=0,out=[];
@@ -70,6 +71,8 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  if(!entries.length||entries.length>12||entries.some(([name,token])=>!/^[-A-Za-z0-9_ ]{1,24}$/.test(name)||typeof token!=='string'||token.length<32)||new Set([deviceToken,...entries.map(([,t])=>t)]).size!==entries.length+1)throw Error('Use unique tokens of at least 32 characters and short AI names');
  const state=createState();
  const vision=createVision();
+ let worldFrame=null,worldSession=null;
+ const currentWorld=()=>vision.status().visionReady&&worldFrame?validate(worldFrame):null;
  const equal=(a,b)=>{const x=crypto.createHash('sha256').update(a).digest(),y=crypto.createHash('sha256').update(b).digest();return crypto.timingSafeEqual(x,y)};
  const tools=[
  {name:'get_status',description:'Read device heartbeat, control mode, recent AI clients and last acknowledged action. Does not read Minecraft world geometry.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
@@ -80,6 +83,11 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  {name:'request_screenshot',description:'Request a single JPEG of the game rendering surface when the user has enabled gameplay vision. Poll get_screenshot with the returned ID.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'get_screenshot',description:'Retrieve your requested gameplay image once. Returns pending until the device responds. No full-device screen capture.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:80}},required:['id'],additionalProperties:false}},
  {name:'run_actions',description:'Execute a bounded sequence in private gameplay. Native Pojav Controls required. Mine/use operate on the crosshair target, not coordinates. Use screenshots to verify outcomes. Stops on menus, manual takeover or lost connection.',inputSchema:{type:'object',properties:{steps:{type:'array',minItems:1,maxItems:32,items:{type:'object',properties:{type:{type:'string',enum:['hotbar','look','move','mine','use','wait']},slot:{type:'integer',minimum:1,maximum:9},dx:{type:'number',minimum:-1200,maximum:1200},dy:{type:'number',minimum:-1200,maximum:1200},durationMs:{type:'integer',minimum:50,maximum:10000},keys:{type:'array',items:{type:'string',enum:['forward','back','left','right','jump','sprint','sneak']}}},required:['type'],additionalProperties:false}}},required:['steps'],additionalProperties:false}},
+ {name:'get_world_state',description:'Fresh opt-in single-player Script API telemetry: position, rotation, dimension, health, inventory, observed local grid. Requires the Avelis telemetry behavior pack and Content Log File.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'get_inventory',description:'Read occupied main inventory slots, item identifiers and counts from live telemetry. Does not include armor or offhand.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'plan_navigation',description:'Find a shortest route through observed same-height walkable cells, avoiding unknown and blocked cells. Returns route, not movement.',inputSchema:{type:'object',properties:{x:{type:'integer'},y:{type:'integer'},z:{type:'integer'}},required:['x','y','z'],additionalProperties:false}},
+ {name:'plan_crafting',description:'Calculate materials for a small supported recipe set without changing inventory. Requires actual Minecraft crafting UI for execution.',inputSchema:{type:'object',properties:{item:{type:'string'},count:{type:'integer',minimum:1,maximum:64}},required:['item','count'],additionalProperties:false}},
+ {name:'survival_next_goal',description:'Choose next advisory survival goal from live health and inventory. Does not start autonomous movement.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'get_hotbar',description:'Read nine native hotbar stack counts when the existing launcher hotbar tracking module is active and observation consent is enabled. No item IDs, full inventory or coordinates.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
  ];
  const versions=['2025-03-26','2025-06-18','2025-11-25'];
@@ -97,21 +105,30 @@ export function createGateway({deviceToken, aiTokens, host='127.0.0.1', port=878
  const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>(req.url==='/device/poll'?365000:16384)){return send(413,{error:'Body too large'})}chunks.push(chunk)}const body=Buffer.concat(chunks).toString('utf8');
  let m;try{m=JSON.parse(body)}catch{return send(400,{error:'Invalid JSON'})}
  if(!m||typeof m!=='object'||Array.isArray(m))return send(400,{error:'Object required'});
- if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;return send(200,{...state.poll(m),capture:vision.poll({...m,visionReady})})}
+ if(req.url==='/device/poll'){if(typeof m.session!=='string'||m.session.length>80||typeof m.ready!=='boolean')return send(400,{error:'Invalid device state'});const observation=m.observation;const visionReady=m.visionReady===true&&observation?.hud===true&&observation.menu===false&&observation.textInput===false;if(worldSession!==m.session){worldFrame=null;worldSession=m.session}worldFrame=visionReady&&m.worldTelemetryReady===true?validate(m.worldFrame):null;return send(200,{...state.poll(m),capture:vision.poll({...m,visionReady})})}
  if(m.jsonrpc!=='2.0'||typeof m.method!=='string')return send(400,{error:'Invalid JSON-RPC'});
  state.seen(ai);
  if(!Object.hasOwn(m,'id'))return send(202);
  const reply=result=>send(200,{jsonrpc:'2.0',id:m.id,result});
  const fail=(code,message)=>send(200,{jsonrpc:'2.0',id:m.id,error:{code,message}});
  switch(m.method){
- case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.4.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
+ case 'initialize':return reply({protocolVersion:versions.includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'AvelisMC',version:'0.6.0'},instructions:'Use only a locally authorized private Minecraft world. A queued action is not a confirmed action.'});
  case 'ping':return reply({});
  case 'tools/list':return reply({tools});
  case 'tools/call':{
  const name=m.params?.name,args=m.params?.arguments??{};
  if(!args||typeof args!=='object'||Array.isArray(args))return fail(-32602,'Invalid arguments');
  let result;
- if(name==='get_status')result={...state.status(),...vision.status()};
+ if(name==='get_status')result={...state.status(),...vision.status(),worldTelemetryReady:!!currentWorld()};
+ else if(['get_world_state','get_inventory','plan_navigation','plan_crafting','survival_next_goal'].includes(name)){
+  const f=currentWorld();
+  if(!f)result={error:'Fresh telemetry unavailable: enable the private-world behavior pack, Content Log File, and local sharing consent'};
+  else if(name==='get_world_state')result=f;
+  else if(name==='get_inventory')result={slots:f.inventory,selected:f.selected,scope:'main inventory'};
+  else if(name==='plan_navigation')result=route(f,args.x,args.y,args.z);
+  else if(name==='plan_crafting')result=craft(f,args.item,args.count);
+  else result=next(f);
+ }
  else if(name==='move_player')result=state.enqueue(ai,args.direction,args.durationMs);
  else if(name==='set_movement')result=state.setMovement(ai,args.keys,args.look??null);
  else if(name==='renew_movement')result=state.renewMovement(ai);

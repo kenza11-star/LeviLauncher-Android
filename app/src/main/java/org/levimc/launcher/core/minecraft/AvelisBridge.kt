@@ -55,6 +55,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         sequenceAck = result(id,ok,message).put("completed",count)
     })
     @Volatile private var visionAllowed = false
+    @Volatile private var worldAllowed = false
     @Volatile private var visionReady = false
     @Volatile private var observation: JSONObject? = null
     @Volatile private var visionAck: JSONObject? = null
@@ -128,7 +129,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         val token = EditText(activity).apply { hint = "Device pairing token"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         val consent = CheckBox(activity).apply { text = "I am in my private world and allow AI movement and camera control." }
         val visionConsent = CheckBox(activity).apply { text = "Allow AI to request screenshots of my private Minecraft gameplay." }
-        content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent)
+        val worldConsent = CheckBox(activity).apply { text = "Share coordinates, main inventory and nearby block map (private telemetry pack)." }
+        content.addView(endpoint); content.addView(token); content.addView(consent); content.addView(visionConsent); content.addView(worldConsent)
         val d = AlertDialog.Builder(activity).setTitle("AvelisMC · AI Bridge").setView(content)
             .setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create()
         dialog = d
@@ -145,10 +147,10 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
             if (secret.length < 32) { token.error = "Use a token of at least 32 characters"; return@setOnClickListener }
             val allow = consent.isChecked
             d.dismiss()
-            start(raw, secret, allow, visionConsent.isChecked)
+            start(raw, secret, allow, visionConsent.isChecked, worldConsent.isChecked)
         }
     }
-    private fun start(origin: String, secret: String, allow: Boolean, shareVision: Boolean) {
+    private fun start(origin: String, secret: String, allow: Boolean, shareVision: Boolean, shareWorld: Boolean) {
         stop()
         val epoch = ++generation
         val session = UUID.randomUUID().toString()
@@ -157,6 +159,8 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         running = true
         armed = allow
         visionAllowed = shareVision
+        worldAllowed = shareWorld && shareVision
+        val worldReader = AvelisWorldTelemetry(listOfNotNull(activity.filesDir,activity.getExternalFilesDir(null)))
         label?.text = "AI LINK  ·  Connecting"
         ui.post(heartbeat)
         loop = Thread({
@@ -166,6 +170,9 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                 try {
                     val data = JSONObject().put("session",session).put("ready",ready).put("visionReady",visionReady)
                     data.put("sequenceReady", sequenceReady)
+                    val world = if (worldAllowed && visionReady) worldReader.read() else null
+                    data.put("worldTelemetryReady", world != null)
+                    world?.let { data.put("worldFrame",it) }
                     sequenceAck?.let { data.put("sequenceAck",it) }
                     observation?.let { data.put("observation",it) }
                     val sentVision = if (visionReady) visionAck else null
@@ -205,7 +212,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                                 }.orEmpty()
                             else if (armed) "  ·  AI enabled" else "  ·  Manual"
                             label?.text = (if (icons.isEmpty()) "AI LINK · No recent AI" else icons) +
-                                activityText + (if (visionReady) " · VISION" else "") + "\nTap to disconnect"
+                                activityText + (if (visionReady) " · VISION" else "") + (if (world != null) " · WORLD" else "") + "\nTap to disconnect"
                         }
                     }
                     val action = response.optJSONObject("action")
@@ -225,6 +232,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
                         if (generation == epoch && running) {
                             pauseControl()
                             visionAllowed = false
+                            worldAllowed = false
                             visionReady = false
                             visionAck = null
                             captureId = null
@@ -450,7 +458,7 @@ internal class AvelisBridge(private val activity: MinecraftActivity) {
         running = false; armed = false; ready = false; sequenceReady = false
         actionSequence.reset()
         sequenceAck = null
-        visionAllowed = false; visionReady = false; visionAck = null; captureId = null; observation = null
+        visionAllowed = false; worldAllowed = false; visionReady = false; visionAck = null; captureId = null; observation = null
         ui.removeCallbacks(heartbeat)
         release(false,"Disconnected")
         clearContinuous()

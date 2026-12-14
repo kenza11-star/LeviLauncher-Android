@@ -155,6 +155,12 @@ object MinecraftRuntimePreparer {
                 val profileId = MinecraftLauncher.getStorageProfileId(version)
                 val internalGameData = LauncherStorage.getStorageGameDataDir(context, profileId, version.versionIsolation, false)
                 val externalGameData = LauncherStorage.getStorageGameDataDir(context, profileId, version.versionIsolation, true)
+                try {
+                    AvelisWorldTelemetry.install(context,internalGameData)
+                    AvelisWorldTelemetry.install(context,externalGameData)
+                } catch (error: Exception) {
+                    trace.warning("AvelisMC telemetry pack unavailable",error.message ?: error.javaClass.simpleName)
+                }
                 val bundledPackCount = BundledResourcePackInstaller.sync(
                     mods,
                     nativeModResult.loadedModIds,
