@@ -1,5 +1,44 @@
 import {world,system,EquipmentSlot} from "@minecraft/server";
 const R=3;
+const MAP_RADIUS=8;
+let mapTick=0;
+function localMap(player,frame){
+ const q=player.location, x=Math.floor(q.x), y=Math.floor(q.y), z=Math.floor(q.z);
+ const palette=[],ids=new Map(),cells=[],heights=[];
+ for(let dz=-MAP_RADIUS;dz<=MAP_RADIUS;dz++)for(let dx=-MAP_RADIUS;dx<=MAP_RADIUS;dx++){
+  let id=-1,by=y-1;
+  try{
+   // Only sample loaded blocks near the player, not generated/guessed terrain.
+   for(const yy of [y+1,y,y-1]){
+    const b=player.dimension.getBlock({x:x+dx,y:yy,z:z+dz});
+    if(!b||b.isAir)continue;
+    by=yy;const type=b.typeId;
+    if(!ids.has(type)&&palette.length<128){ids.set(type,palette.length);palette.push(type)}
+    id=ids.get(type)??-1;break;
+   }
+  }catch{}
+  cells.push(id);heights.push(by);
+ }
+ const out={v:1,t:Date.now(),dimension:player.dimension.id,position:[q.x,q.y,q.z],origin:[x-MAP_RADIUS,z-MAP_RADIUS],size:MAP_RADIUS*2+1,palette,cells,heights,entities:frame.entities??[]};
+ try{const seed=world.seed;if(typeof seed==="string"&&/^-?\d{1,20}$/.test(seed))out.seed=seed;else if(typeof seed==="number"&&Number.isSafeInteger(seed))out.seed=String(seed)}catch{}
+ try{out.nightVision=!!player.getEffect("night_vision")}catch{}
+ console.warn("AVELIS_LOCAL_V1:"+JSON.stringify(out));
+}
+// Explicit local command in the owner's private world. No automatic effect or remote command.
+system.afterEvents.scriptEventReceive.subscribe(event=>{
+ if(event.id!=="avelis:nightvision")return;
+ try{
+  const player=event.sourceEntity;
+  if(!player||player.typeId!=="minecraft:player"||world.getAllPlayers().length!==1)return;
+  if(event.message.trim()==="on"){
+   player.addEffect("night_vision",20*60*60,{amplifier:0,showParticles:false});
+   player.sendMessage("AvelisMC: Night Vision ON (1 hour)");
+  }else if(event.message.trim()==="off"){
+   player.removeEffect("night_vision");
+   player.sendMessage("AvelisMC: Night Vision OFF");
+  }
+ }catch{}
+});
 const ground=new Set(["minecraft:stone","minecraft:grass_block","minecraft:dirt","minecraft:cobblestone","minecraft:sand","minecraft:gravel","minecraft:oak_planks","minecraft:deepslate","minecraft:andesite","minecraft:granite","minecraft:diorite","minecraft:smooth_stone"]);
 function cell(dim,x,y,z){
  try{const a=dim.getBlock({x,y,z}),b=dim.getBlock({x,y:y+1,z}),c=dim.getBlock({x,y:y-1,z});if(!a||!b||!c)return "?";return a.isAir&&b.isAir&&ground.has(c.typeId)?"1":"0"}catch{return "?"}
@@ -37,5 +76,6 @@ system.runInterval(()=>{
    frame.blocks={origin,size,palette,cells};
   }catch{}
   console.warn("AVELIS_WORLD_V1:"+JSON.stringify(frame));
+  if(mapTick++%3===0)try{localMap(p,frame)}catch{}
  }catch{/* No guessed values when data is unavailable. */}
 },20);

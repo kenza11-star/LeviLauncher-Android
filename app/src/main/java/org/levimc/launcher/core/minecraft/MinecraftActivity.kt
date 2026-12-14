@@ -468,6 +468,7 @@ class MinecraftActivity : MainActivity(), PojavControlsHost {
     internal fun avelisHotbarCounts(): IntArray? = overlayManager?.getAvelisHotbarCounts()
 
     fun isAvelisMenuOpen(): Boolean = overlayManager?.isModMenuShowing() == true
+    fun avelisMapRoots(): Array<File> = listOfNotNull(filesDir, getExternalFilesDir(null)).distinct().toTypedArray()
     fun avelisGatewayUrl(): String = avelisBridge.gatewayUrl()
     fun avelisHasDeviceToken(): Boolean = avelisBridge.hasToken()
     fun avelisConnectionStatus(): String = avelisBridge.connectionStatus()

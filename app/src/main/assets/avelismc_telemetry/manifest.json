@@ -2,7 +2,7 @@
   "format_version": 2,
   "header": {
     "name": "AvelisMC World Telemetry",
-    "description": "Private single-player read-only telemetry for AvelisMC. Enable Content Log File and disable multiplayer.",
+    "description": "Private single-player telemetry and optional locally invoked Night Vision. Enable Content Log File and disable multiplayer.",
     "uuid": "613cf829-0696-4631-9e1f-414ef17e7771",
     "version": [
       0,
